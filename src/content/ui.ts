@@ -26,6 +26,28 @@ function argsShown(s: string): string {
   return visible(s).replace(/(?<=\S)[ \u00a0\u2000-\u200a\u202f\u205f\u3000]{12,}/g, (run) => " \u27e8" + run.length + " spaces\u27e9 ");
 }
 
+/**
+ * The arguments of a replacement (edit_file's old_string and new_string) as a change: the lines that go with
+ * "-", the lines that come with "+", the other arguments above them.
+ */
+function editShown(args: unknown): string | undefined {
+  if (typeof args !== "object" || args === null || Array.isArray(args)) return undefined;
+  const { old_string: before, new_string: after, ...rest } = args as Record<string, unknown>;
+  if (typeof before !== "string" || typeof after !== "string") return undefined;
+  const lines = (text: string, sign: string) => text.split("\n").map((l) => `${sign} ${controls(l)}`);
+  return [...(Object.keys(rest).length ? [argumentsText(rest)] : []), ...lines(before, "-"), ...lines(after, "+")].join("\n");
+}
+
+/** Control characters as \u{...}, as argumentsText shows them. */
+function controls(s: string): string {
+  let out = "";
+  for (const c of s) {
+    const code = c.charCodeAt(0);
+    out += (code < 0x20 && c !== "\t") || code === 0x7f ? `\\u{${code.toString(16).toUpperCase()}}` : c;
+  }
+  return out;
+}
+
 /** Dark when the page's background is dark: Gemini follows its own theme setting, not only the system's. */
 export function pageIsDark(): boolean {
   for (const el of [document.body, document.documentElement]) {
@@ -91,7 +113,7 @@ export class Row {
   constructor(tool: string, args: unknown) {
     this.tool = tool;
     // as the tool gets them, not as JSON: a command copied from here runs the same in a terminal
-    this.argsText = args === undefined ? "" : argsShown(argumentsText(args));
+    this.argsText = args === undefined ? "" : argsShown(editShown(args) ?? argumentsText(args));
     this.stateEl = h("span", { class: "state" });
     this.body = h("div");
     this.el = h("div", { class: "row" }, h("div", { class: "head" }, h("span", {}, "🔧"), h("span", { class: "tool" }, tool), this.stateEl), this.body);

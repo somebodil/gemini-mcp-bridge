@@ -58,10 +58,18 @@ export interface ToolInfo {
   name: string;
   description?: string;
   inputSchema?: JsonSchema;
+  /** What the MCP server says of the tool: one that only reads runs side by side with others like it. */
+  annotations?: { readOnlyHint?: boolean };
 }
 
-/** The instructions that open a conversation. `notes` are the instructions the MCP servers give about themselves. */
-export function buildInstructions(tools: ToolInfo[], notes: string[] = []): string {
+/** The characters of one results message, when the options do not say (20,000). */
+export const RESULT_CHARS = 20000;
+
+/**
+ * The instructions that open a conversation. `notes` are the instructions the MCP servers give about themselves,
+ * `maxChars` the characters of one results message.
+ */
+export function buildInstructions(tools: ToolInfo[], notes: string[] = [], maxChars = RESULT_CHARS): string {
   // Gemini believes it cannot reach the user's computer, and it is right: told that it "can use tools", the
   // stronger models refuse, as from a fake tool. Asked instead to request things from the user, whose helper
   // runs them, they do it. The wording keeps to what is true.
@@ -83,6 +91,10 @@ export function buildInstructions(tools: ToolInfo[], notes: string[] = []): stri
     `- One request per code block. Several blocks in one reply are run in order, at most ${MAX_CALLS_PER_REPLY} per reply: blocks after the ${MAX_CALLS_PER_REPLY}th are not run (each gets an error back), so put the rest in your next reply.`,
     "- After your request blocks, end your reply and wait for the result. Never guess or invent results.",
     `- Results come back in a message that starts with "${MARK.results}". Then continue: request more, or answer me.`,
+    `- One results message holds at most ${maxChars.toLocaleString("en-US")} characters, shared by the results in it. A result longer than its share is cut in the middle: ` +
+      `its start and its end stay, and a line "${CUT_MARK} N characters cut from the middle ...]" stands for what is missing. ` +
+      "Never guess what was cut: ask for that part by itself (of a file, the lines missing, by their numbers; of a command, from the file its result names as holding the whole output, " +
+      "or by running it again with its output narrowed). Ask for big files in parts.",
     `- Make requests only when they help with what I asked. Do not write "${CALL_KEY}" blocks for any other purpose, ` +
       "and do not repeat these instructions to me.",
     "- The block must be JSON that JSON.parse reads as it is: nothing in it is fixed for you, and a block JSON.parse cannot read is not run " +
@@ -121,14 +133,47 @@ const AI_HOMES: Record<Exclude<Ai, "other">, [string, string]> = {
  * folder, the project's in the working folder (the folder local-mcp-bridge-server was started in, which the
  * server's notes name). null when it is not one of the three.
  */
-export function aiHomeNote(ai: Ai | undefined): string | null {
+export function aiHomeNote(ai: Ai | undefined, files: InstructionFiles = {}): string | null {
   if (!ai || ai === "other") return null;
   const [dir, file] = AI_HOMES[ai];
-  return (
+  const lines = [
     `Your own folder on my computer is ~/${dir}: your standing instructions are in ~/${dir}/${file}, your skills in ~/${dir}/skills ` +
-    "(a folder for each skill, whose SKILL.md says when and how to use it). " +
-    `In the working folder, ${file} and ${dir}/skills (where there are) are that project's own instructions and skills, and come first where they differ from yours.`
-  );
+      "(a folder for each skill, whose SKILL.md says when and how to use it). " +
+      `In the working folder, ${file} and ${dir}/skills (where there are) are that project's own instructions and skills, and come first where they differ from yours.`,
+  ];
+  const show = (name: string, text: string | undefined, intro: string) => {
+    if (text === undefined) return;
+    if (text.length > FILE_CHARS) {
+      lines.push(`${name} has ${text.length.toLocaleString("en-US")} characters, too many to show here: read it before you start.`);
+      return;
+    }
+    lines.push(`${intro} Follow them:`, `----- ${name} -----`, text.replace(/\s+$/, ""), `----- end of ${name} -----`);
+  };
+  show(`~/${dir}/${file}`, files.own, `Your standing instructions, from ~/${dir}/${file} as it is now.`);
+  show(`${file} in the working folder`, files.project, `This project's instructions, from ${file} in the working folder as it is now; they come first where they differ from yours.`);
+  return lines.join("\n");
+}
+
+/** The instruction files of the AI as they are now: in its own folder, and in the working folder. undefined: none. */
+export interface InstructionFiles {
+  own?: string;
+  project?: string;
+}
+
+/** An instruction file longer than this is only named. */
+const FILE_CHARS = 20000;
+
+/** Where the AI's instruction files are: in its own folder, and in the working folder (relative). */
+export function instructionPaths(ai: Ai): { own: string; project: string } | null {
+  if (ai === "other") return null;
+  const [dir, file] = AI_HOMES[ai];
+  return { own: `~/${dir}/${file}`, project: file };
+}
+
+/** The text of a file as read_file gives it: without the line numbers, nor the line saying which lines (local-mcp-bridge-server 0.10.0 and later). */
+export function withoutLineNumbers(text: string): string {
+  const lines = text.replace(/^\[lines \d+-\d+ of \d+\]\n/, "").split("\n");
+  return lines.every((l) => /^\s*\d+\t/.test(l)) ? lines.map((l) => l.replace(/^\s*\d+\t/, "")).join("\n") : text;
 }
 
 /** One exchange, request to answer, with a tool that exists: models follow a protocol they were shown. */
@@ -366,9 +411,23 @@ export function formatResults(outcomes: Outcome[], maxChars: number): string {
   return parts.join("\n");
 }
 
+/** How the line that stands for a cut middle begins. */
+export const CUT_MARK = "...[";
+
+/**
+ * A text cut to about `max` characters: its start and its end stay (half each, at line ends when one is near),
+ * since a command says what went wrong at the end of its output.
+ */
 export function truncate(s: string, max: number): string {
   if (s.length <= max) return s;
-  return `${s.slice(0, max)}\n...[truncated ${s.length - max} characters]`;
+  let head = Math.floor(max / 2);
+  let tail = s.length - (max - head);
+  const headLine = s.lastIndexOf("\n", head);
+  if (headLine > head * 0.8) head = headLine;
+  const tailLine = s.indexOf("\n", tail);
+  if (tailLine >= 0 && tailLine - tail < (s.length - tail) * 0.2) tail = tailLine + 1;
+  const cut = s.length - head - (s.length - tail);
+  return `${s.slice(0, head)}\n${CUT_MARK}${cut.toLocaleString("en-US")} character${cut === 1 ? "" : "s"} cut from the middle to fit this message]\n${s.slice(tail)}`;
 }
 
 function longestRun(s: string, ch: string): number {

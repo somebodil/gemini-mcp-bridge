@@ -7,6 +7,7 @@ import {
   buildToolsUpdate,
   describeTool,
   formatResults,
+  instructionPaths,
   looksLikeCall,
   MARK,
   parseCalls,
@@ -14,6 +15,7 @@ import {
   summarizeResults,
   toolsHash,
   truncate,
+  withoutLineNumbers,
 } from "./protocol.ts";
 
 const readFile = {
@@ -42,6 +44,9 @@ describe("instructions", () => {
     assert.match(s, /About my computer and the tools:\n {2}OS: macOS/);
     // asks for requests to the user's helper, and shows one exchange with a tool that exists
     assert.match(s, /You cannot access my computer, but I can/);
+    // a long result is cut in the middle, and the rule says so before it happens, with the size of a message
+    assert.match(s, /\n- One results message holds at most 20,000 characters, shared by the results in it\. A result longer than its share is cut in the middle: its start and its end stay, and a line "\.\.\.\[ N characters cut from the middle \.\.\.\]" stands for what is missing\. Never guess what was cut/);
+    assert.match(buildInstructions([readFile], [], 5000), /holds at most 5,000 characters/);
     // the limit of calls per reply is told before the AI runs into it
     assert.match(s, /- One request per code block\. Several blocks in one reply are run in order, at most 10 per reply: blocks after the 10th are not run/);
     // the name the user says in the chat is the helper's
@@ -81,6 +86,19 @@ describe("instructions", () => {
     assert.match(aiHomeNote("chatgpt") ?? "", /~\/\.codex: .* ~\/\.codex\/AGENTS\.md, .* ~\/\.codex\/skills .* In the working folder, AGENTS\.md and \.codex\/skills /);
     assert.equal(aiHomeNote("other"), null);
     assert.equal(aiHomeNote(undefined), null);
+    // the instruction files as they are now, each between two lines that name it; one too long only named
+    const withFiles = aiHomeNote("gemini", { own: "Answer in Korean.\n", project: "Run npm test before you say it works." }) ?? "";
+    assert.match(
+      withFiles,
+      /\nYour standing instructions, from ~\/\.gemini\/GEMINI\.md as it is now\. Follow them:\n----- ~\/\.gemini\/GEMINI\.md -----\nAnswer in Korean\.\n----- end of ~\/\.gemini\/GEMINI\.md -----\n/,
+    );
+    assert.match(withFiles, /\nThis project's instructions, from GEMINI\.md in the working folder as it is now; they come first where they differ from yours\. Follow them:\n----- GEMINI\.md in the working folder -----\nRun npm test before you say it works\.\n----- end of GEMINI\.md in the working folder -----$/);
+    assert.match(aiHomeNote("gemini", { own: "x".repeat(20001) }) ?? "", /\n~\/\.gemini\/GEMINI\.md has 20,001 characters, too many to show here: read it before you start\.$/);
+    assert.deepEqual(instructionPaths("gemini"), { own: "~/.gemini/GEMINI.md", project: "GEMINI.md" });
+    // read_file's numbers and the line saying which lines are not part of the file
+    assert.equal(withoutLineNumbers(" 9\tnine\n10\tten"), "nine\nten");
+    assert.equal(withoutLineNumbers("[lines 2-3 of 9]\n2\ttwo\n3\t"), "two\n");
+    assert.equal(withoutLineNumbers("plain text\nfrom another server"), "plain text\nfrom another server");
     // it goes with the notes of the servers: under "About my computer and the tools"
     assert.match(buildInstructions([readFile], ["Home folder: /Users/me.", aiHomeNote("gemini") ?? ""]), /About my computer and the tools:\n {2}Home folder: \/Users\/me\.\n {2}Your own folder on my computer is ~\/\.gemini/);
   });
@@ -209,13 +227,20 @@ describe("results", () => {
       ],
       4000,
     );
-    assert.match(s, /\.\.\.\[truncated 3000 characters\]/);
+    assert.match(s, /\nx{1000}\n\.\.\.\[3,000 characters cut from the middle to fit this message\]\nx{1000}\n```/);
     assert.match(s, /\(no output\)/);
   });
 
-  it("truncates only when needed", () => {
+  it("truncates only when needed, keeping the start and the end", () => {
     assert.equal(truncate("abc", 3), "abc");
-    assert.equal(truncate("abcd", 3), "abc\n...[truncated 1 characters]");
+    assert.equal(truncate("abcd", 3), "a\n...[1 character cut from the middle to fit this message]\ncd");
+    // at line ends when one is near: whole lines stay on both sides
+    const lines = Array.from({ length: 100 }, (_, i) => `line ${String(i + 1).padStart(3, "0")}`).join("\n");
+    const cut = truncate(lines, 200).split("\n");
+    assert.equal(cut[0], "line 001");
+    assert.match(cut.find((l) => l.startsWith("...[")) ?? "", /^\.\.\.\[[\d,]+ characters cut from the middle to fit this message\]$/);
+    assert.equal(cut.at(-1), "line 100");
+    assert.ok(cut.every((l) => /^line \d{3}$/.test(l) || l.startsWith("...[")), cut.join("|"));
   });
 });
 
@@ -296,7 +321,7 @@ describe("more of the results", () => {
       Array.from({ length: 10 }, (_, i) => ({ tool: `t${i}`, ok: true, text: "y".repeat(500) })),
       1000,
     );
-    assert.equal((s.match(/\.\.\.\[truncated 400 characters\]/g) ?? []).length, 10);
+    assert.equal((s.match(/\.\.\.\[400 characters cut from the middle/g) ?? []).length, 10);
   });
 
   it("ends a results block whose fence is missing at the next line", () => {

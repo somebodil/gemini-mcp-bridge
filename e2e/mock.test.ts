@@ -5,7 +5,7 @@
 // would have happened.
 
 import assert from "node:assert/strict";
-import { readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, before, beforeEach, describe, it } from "node:test";
 import type { Page } from "playwright";
@@ -258,6 +258,52 @@ describe("with a mock Gemini", () => {
       assert.equal(h.calls.length, 10);
       assert.match((await sent(page))[1], /#11 list_directory → error\n```text\nNot run: at most 10 calls per reply\./);
     });
+  });
+
+  it("runs calls that only read side by side, the others one after the other, the results in order", async () => {
+    writeFileSync(join(h.dir, "slow-a.txt"), "A\n");
+    writeFileSync(join(h.dir, "slow-b.txt"), "B\n");
+    await h.setSettings(auto("read_file", "run_command"));
+    h.server.running.most = 0;
+    const reads = [call("read_file", { path: join(h.dir, "slow-a.txt") }), call("read_file", { path: join(h.dir, "slow-b.txt") })].join("\n");
+    await withMock([reads, "Done."], async ({ page }) => {
+      await say(page, "two files");
+      await waitSent(page, 2);
+      assert.equal(h.server.running.most, 2);
+      assert.match((await sent(page))[1], /#1 read_file → ok\n```text\nA\n+```\n#2 read_file → ok\n```text\nB\n+```/);
+    });
+    // run_command may change what the other reads: one at a time
+    h.server.running.most = 0;
+    const commands = [call("run_command", { command: "sleep 0.3; echo one" }), call("run_command", { command: "echo two" })].join("\n");
+    await withMock([commands, "Done."], async ({ page }) => {
+      await say(page, "two commands");
+      await waitSent(page, 2);
+      assert.equal(h.server.running.most, 1);
+      assert.match((await sent(page))[1], /#1 run_command → ok[\s\S]*one[\s\S]*#2 run_command → ok[\s\S]*two/);
+    });
+  });
+
+  it("puts the instruction files of Gemini into the instructions, as they are now", async () => {
+    const own = join(h.dir, ".gemini");
+    mkdirSync(own, { recursive: true });
+    writeFileSync(join(own, "GEMINI.md"), "Always answer in Korean.\n");
+    h.server.instructionReads.length = 0;
+    try {
+      await withMock(["Hello."], async (m) => {
+        await say(m.page, "hi");
+        await waitLog(m, /reply finished/);
+        // the page keeps runs of spaces as no-break spaces
+        const first = (await sent(m.page))[0].replace(/\u00a0/g, " ");
+        assert.match(first, /Your standing instructions, from ~\/\.gemini\/GEMINI\.md as it is now\. Follow them:\n {2}----- ~\/\.gemini\/GEMINI\.md -----\n {2}Always answer in Korean\.\n {2}----- end of ~\/\.gemini\/GEMINI\.md -----/);
+        // none in the working folder: nothing said of it
+        assert.doesNotMatch(first, /from GEMINI\.md in the working folder/);
+        assert.deepEqual(h.server.instructionReads, ["~/.gemini/GEMINI.md", "GEMINI.md"]);
+        // read by the extension, not called by the AI: no card, no call
+        assert.deepEqual(h.calls, []);
+      });
+    } finally {
+      rmSync(own, { recursive: true, force: true });
+    }
   });
 
   it("keeps the user's draft, and sends the results with it on a click", async () => {

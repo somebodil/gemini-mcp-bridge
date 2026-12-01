@@ -6,10 +6,23 @@
 
 import type { BridgeState, CallReply, ExposedTool, Request } from "../shared/config.ts";
 import { t } from "../shared/i18n.ts";
-import { aiHomeNote, buildInstructions, buildToolsUpdate, formatResults, MAX_CALLS_PER_REPLY, toolsHash, type Outcome, type ParsedCall } from "../shared/protocol.ts";
+import {
+  aiHomeNote,
+  buildInstructions,
+  buildToolsUpdate,
+  formatResults,
+  instructionPaths,
+  MAX_CALLS_PER_REPLY,
+  RESULT_CHARS,
+  toolsHash,
+  withoutLineNumbers,
+  type InstructionFiles,
+  type Outcome,
+  type ParsedCall,
+} from "../shared/protocol.ts";
 import { failed, problem, problemOnce } from "../shared/report.ts";
 import { noSuchTool } from "../shared/tools.ts";
-import { layoutChange, letters, loadLayout, saveLayout, type Layout, type Role } from "./layout.ts";
+import { layoutChange, letters, loadLayout, saveLayout, type Ai, type Layout, type Role } from "./layout.ts";
 import { checkLayout, Learner, outlineItems, withPicked, type RoleResult } from "./learn.ts";
 import { Overlay } from "./overlay.ts";
 import { Picker } from "./picker.ts";
@@ -23,6 +36,8 @@ type Flow =
   | { stage: "asking" | "running"; at: number; tool: string; i: number; n: number }
   | { stage: "sending" | "done" | "stopped"; at: number };
 
+/** How long the instruction files are waited for before a message goes without them. */
+const FILE_WAIT_MS = 3000;
 /** After the address changed, the conversation is looked at again this long: a page may draw the other one later. */
 const NAV_RECHECK_MS = 4000;
 /** An event of the extension's own elements (the status button, a card): not the page's. */
@@ -180,6 +195,39 @@ export function startBridge(page: Page): () => void {
     await Promise.race([refreshState(), new Promise((r) => setTimeout(r, maxWait))]);
   }
 
+  /** The instruction files read last, and when: read again once they are as old as the tool list may be. */
+  let files: { ai: Ai; at: number; value: InstructionFiles } | null = null;
+
+  /**
+   * The AI's instruction files as they are now, read by the extension itself with a read_file of the servers (one
+   * turned off is not used): the AI gets them with the instructions, without a call of its own.
+   */
+  async function instructionFiles(ai: Ai): Promise<InstructionFiles> {
+    if (files?.ai === ai && Date.now() - files.at <= STATE_MAX_AGE_MS) return files.value;
+    const paths = instructionPaths(ai);
+    const reader = state?.tools.find((t) => t.original === "read_file");
+    const value: InstructionFiles = {};
+    if (paths && reader) {
+      const read = async (path: string): Promise<string | undefined> => {
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), FILE_WAIT_MS);
+        try {
+          const r = await callTool(reader.name, { path }, true, ctrl.signal);
+          if (!r.ok) return undefined;
+          // local-mcp-bridge-server says so of an empty file
+          return / is empty\.$/.test(r.text) && !r.text.includes("\n") ? "" : withoutLineNumbers(r.text);
+        } finally {
+          clearTimeout(timer);
+        }
+      };
+      [value.own, value.project] = await Promise.all([read(paths.own), read(paths.project)]);
+      if (value.own === undefined) delete value.own;
+      if (value.project === undefined) delete value.project;
+    }
+    files = { ai, at: Date.now(), value };
+    return value;
+  }
+
   /** One call through a port: pinged while it runs (keeps the service worker alive), dropped on abort (stops it). */
   function callTool(tool: string, args: Record<string, unknown>, approved: boolean, signal: AbortSignal): Promise<CallReply> {
     const cancelled: CallReply = { ok: false, text: "Cancelled: the user left the conversation or turned the tools off.", durationMs: 0 };
@@ -324,13 +372,15 @@ export function startBridge(page: Page): () => void {
         const parts: string[] = [];
         const cur = state;
         if (cur && cur.enabled && cur.tools.length) {
-          // the AI learned for this site gets its own folder told, with what the servers say about the computer
-          const home = aiHomeNote(layout?.ai);
+          // the AI of the site (Gemini unless learned otherwise) gets its own folder told, and its instruction files
+          // as they are now, with what the servers say about the computer
+          const ai = layout?.ai ?? "gemini";
+          const home = aiHomeNote(ai, await instructionFiles(ai));
           const notes = home ? [...cur.notes, home] : cur.notes;
           const hash = toolsHash(cur.tools, notes);
           const had = await givenHash();
           if (had !== hash) {
-            parts.push(had === null ? buildInstructions(cur.tools, notes) : buildToolsUpdate(cur.tools, notes));
+            parts.push(had === null ? buildInstructions(cur.tools, notes, cur.behavior.maxResultChars) : buildToolsUpdate(cur.tools, notes));
             along.push(had === null ? "instructions" : "update");
             given = hash;
           }
@@ -483,30 +533,62 @@ export function startBridge(page: Page): () => void {
         MAX_CALLS_PER_REPLY,
         items.reduce((n, it) => n + it.calls.length, 0),
       );
+      // the calls of every block in reply order, the blocks that could not be read in their places
+      type Step = { problem: Outcome } | { call: ParsedCall; row: Row };
+      const steps: Step[] = [];
       for (const it of items) {
         const rows = it.card.setCalls(it.calls, it.problems, "waiting");
         for (const p of it.problems) {
           // in the DevTools console of the page, whether or not gmb-debug is on
           problem(`A call in the reply could not be read: ${p.error}\nThe reply wrote:\n${p.snippet}`);
-          outcomes.push({
-            tool: "mcp_call",
-            ok: false,
-            text: `${p.error}\nYou wrote: ${p.snippet}\nWrite the call again as {"mcp_call": {"tool": "TOOL_NAME", "arguments": {...}}} in a code block.`,
+          steps.push({
+            problem: {
+              tool: "mcp_call",
+              ok: false,
+              text: `${p.error}\nYou wrote: ${p.snippet}\nWrite the call again as {"mcp_call": {"tool": "TOOL_NAME", "arguments": {...}}} in a code block.`,
+            },
           });
         }
-        for (let k = 0; k < it.calls.length; k++) {
-          const call = it.calls[k];
-          if (ctrl.signal.aborted) {
-            rows[k].set("skipped");
-            continue;
-          }
-          if (++count > MAX_CALLS_PER_REPLY) {
-            rows[k].set("skipped");
-            outcomes.push({ tool: call.tool, ok: false, text: `Not run: at most ${MAX_CALLS_PER_REPLY} calls per reply. Call it again in the next reply.` });
-            continue;
-          }
-          outcomes.push(await runCall(call, rows[k], ctrl.signal, count, total));
+        it.calls.forEach((call, k) => steps.push({ call, row: rows[k] }));
+      }
+      const runs = (step: Step | undefined): step is { call: ParsedCall; row: Row } => !!step && "call" in step;
+      for (let k = 0; k < steps.length; ) {
+        const step = steps[k];
+        if (!runs(step)) {
+          outcomes.push(step.problem);
+          k++;
+          continue;
         }
+        if (ctrl.signal.aborted) {
+          step.row.set("skipped");
+          k++;
+          continue;
+        }
+        if (count >= MAX_CALLS_PER_REPLY) {
+          count++;
+          step.row.set("skipped");
+          outcomes.push({ tool: step.call.tool, ok: false, text: `Not run: at most ${MAX_CALLS_PER_REPLY} calls per reply. Call it again in the next reply.` });
+          k++;
+          continue;
+        }
+        // calls in a row (in one block or in several) that only read and run without asking: side by side, their
+        // results in order
+        let last = k;
+        while (last < steps.length && count + (last - k) < MAX_CALLS_PER_REPLY) {
+          const next = steps[last];
+          if (!runs(next) || !sideBySide(next.call.tool)) break;
+          last++;
+        }
+        if (last - k > 1) {
+          const first = count;
+          count += last - k;
+          const batch = steps.slice(k, last).filter(runs);
+          outcomes.push(...(await Promise.all(batch.map((b, j) => runCall(b.call, b.row, ctrl.signal, first + j + 1, total)))));
+          k = last;
+          continue;
+        }
+        outcomes.push(await runCall(step.call, step.row, ctrl.signal, ++count, total));
+        k++;
       }
       // the user went to another chat or turned the tools off: the results do not go anywhere
       if (ctrl.signal.aborted) return;
@@ -514,10 +596,16 @@ export function startBridge(page: Page): () => void {
         problem("The reply is no longer on the page (the page drew the conversation anew, or it was deleted): its results were not sent.");
         return;
       }
-      await deliver(formatResults(outcomes, state?.behavior.maxResultChars ?? 20000));
+      await deliver(formatResults(outcomes, state?.behavior.maxResultChars ?? RESULT_CHARS));
     } finally {
       if (run === ctrl) run = null;
     }
+  }
+
+  /** A tool that only reads (its server says so) and runs without asking on this site. */
+  function sideBySide(name: string): boolean {
+    const tool = state?.tools.find((x) => x.name === name);
+    return tool?.policy === "auto" && tool.annotations?.readOnlyHint === true;
   }
 
   function setFlow(f: Flow | null): void {

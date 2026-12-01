@@ -51,12 +51,12 @@ cd myproject && npx local-mcp-bridge-server
 The first start makes a config file with a random token and prints what the extension needs:
 
 ```
-local-mcp-bridge-server 0.9.0
+local-mcp-bridge-server 0.10.0
   URL:    http://127.0.0.1:7341/mcp
   Token:  3q2-...
   Config: /home/you/.config/local-mcp-bridge-server/config.json (new)
   Folder: /home/you/myproject (the working folder: commands start here, and relative paths)
-  Tools:  run_command, read_file, list_directory
+  Tools:  run_command, read_file, edit_file, list_directory
 ```
 
 Leave this window open while you use Gemini: the server runs as long as the window does, and every call shows up there.
@@ -79,7 +79,7 @@ On the options page (later: right-click the extension's icon, then **Options**; 
 
 1. Leave the URL as it is (`http://127.0.0.1:7341/mcp`), unless you started the server with another port.
 2. Paste the token the server printed. Lost it? Run `local-mcp-bridge-server token` (or `npx local-mcp-bridge-server token`).
-3. Press **Test**. It should say *Connected · local-mcp-bridge-server · 3 tools* (4 on Windows), and list the tools below.
+3. Press **Test**. It should say *Connected · local-mcp-bridge-server · 4 tools* (5 on Windows), and list the tools below.
 
 ![The options page, connected](store/images/screenshot-3-options.png)
 
@@ -95,9 +95,9 @@ Open [Gemini](https://gemini.google.com/app) and click the extension's icon: **O
 
 ![A call waiting for Run](store/images/screenshot-1-ask.png)
 
-### Its own folder: learn the page once
+### Its own folder and instructions
 
-The extension can tell the AI of a chat page where its own folder on your computer is, the one its agent on the command line uses, and where the project's own instructions and skills are: in the working folder, the folder local-mcp-bridge-server was started in (0.9.0 and later). Where the two differ, the project's come first.
+The extension tells the AI of a chat page where its own folder on your computer is, the one its agent on the command line uses, and where the project's own instructions and skills are: in the working folder, the folder local-mcp-bridge-server was started in (0.9.0 and later). Where the two differ, the project's come first. The AI is Gemini, unless the page was learned and its AI said otherwise.
 
 | AI | Folder | Instructions | Skills | The project's, in the working folder |
 |---|---|---|---|---|
@@ -105,11 +105,13 @@ The extension can tell the AI of a chat page where its own folder on your comput
 | ChatGPT | `~/.codex` | `~/.codex/AGENTS.md` | `~/.codex/skills` | `AGENTS.md`, `.codex/skills` |
 | Claude | `~/.claude` | `~/.claude/CLAUDE.md` | `~/.claude/skills` | `CLAUDE.md`, `.claude/skills` |
 
-Which AI answers on a page, the AI says itself, once per site: click the corner button, then **Learn this page** (on gemini.google.com too), click the input box and send the test message that goes in. Its reply names the AI, with one of `gemini`, `codex` (ChatGPT answers this too) and `claude`, or `null` for none of them. The steps are the same on every page: see [Learn the page](#other-chat-pages-gemini-enterprise-and-others) below.
+On another page, which AI answers there, the AI says itself, once per site: click the corner button, then **Learn this page** (on gemini.google.com too), click the input box and send the test message that goes in. Its reply names the AI, with one of `gemini`, `codex` (ChatGPT answers this too) and `claude`, or `null` for none of them. The steps are the same on every page: see [Learn the page](#other-chat-pages-gemini-enterprise-and-others) below.
 
-From then on, the instructions of each new conversation there carry one more line, for example: *Your own folder on my computer is ~/.gemini: your standing instructions are in ~/.gemini/GEMINI.md, your skills in ~/.gemini/skills (a folder for each skill, whose SKILL.md says when and how to use it). In the working folder, GEMINI.md and .gemini/skills (where there are) are that project's own instructions and skills, and come first where they differ from yours.* A conversation already going gets it with your next message. Started again in another folder, the server names that one, and a message soon after tells the AI: the extension asks the server again once its list is half a minute old, or at once with **Refresh** under the corner button. The AI reads those files with the tools when it needs them, like any other file: with your **Run**, or by itself if you set the tool to *Auto*.
+From then on, the instructions of each new conversation there carry one more line, for example: *Your own folder on my computer is ~/.gemini: your standing instructions are in ~/.gemini/GEMINI.md, your skills in ~/.gemini/skills (a folder for each skill, whose SKILL.md says when and how to use it). In the working folder, GEMINI.md and .gemini/skills (where there are) are that project's own instructions and skills, and come first where they differ from yours.* The two instruction files themselves go along too, as they are when the message goes out: the extension reads them with the server's `read_file` before it sends (not when `read_file` is *Off*; also when it is *Ask*, since the extension and not the AI picks these two files). So the AI has them from the first message, without a call of its own. A file over 20,000 characters is only named, for the AI to read; a file that is not there is left out. When one changes, the next message carries it anew. The skills the AI reads with the tools when it needs them, like any other file: with your **Run**, or by itself if you set the tool to *Auto*.
 
-The corner button's panel and the options page show the AI of each learned site. A site not learned, or an AI other than these three, gets no such line.
+A conversation already going gets all this with your next message. Started again in another folder, the server names that one, and a message soon after tells the AI: the extension asks the server again once its list is half a minute old, or at once with **Refresh** under the corner button.
+
+The corner button's panel and the options page show the AI of each learned site. A learned AI other than these three gets no such line.
 
 ### Other chat pages (Gemini Enterprise and others)
 
@@ -176,6 +178,7 @@ Read this before you allow a tool to run by itself.
 - **Only where you turn it on.** The extension can see a page only after you click its icon in that tab (Chrome's *activeTab*). It has no access to any site by itself.
 - **Calls wait for you.** By default every call waits for your **Run**. *Always allow here* (or *Auto* on the options page) lets one tool run without asking, only on the sites of the *Auto* tools: one list for all of them, Gemini at first, and each site where you pressed *Always allow here*. On every other site the tool still waits for your **Run**. There is no switch that lets every tool run.
 - **Gemini's text is not trustworthy.** A web page, a document or an email that Gemini reads can carry instructions of its own ("prompt injection"). Keep tools that run commands or write files on **Ask** unless you watch closely.
+- **Your instruction files go to Google.** The extension sends `GEMINI.md` of your Gemini folder and of the working folder with the instructions (see [Its own folder and instructions](#its-own-folder-and-instructions)). Keep in them only what you would paste into Gemini yourself, or set `read_file` to *Off*.
 - **Old conversations never run calls.** A reply is handled only if this tab saw Gemini write it. Opening an old chat, reloading the page or switching chats runs nothing.
 - **Local only.** The extension may reach only `127.0.0.1` and `localhost`.
 - **What Google sees.** The instructions, the tool list and every tool result become messages of your Gemini conversation. Google stores and uses them like everything else you type into Gemini. Do not let Gemini read files you would not paste into Gemini yourself.
@@ -202,7 +205,8 @@ Read this before you allow a tool to run by itself.
 - The extension reads and writes Gemini's page, which Google can change at any time. When Gemini changes its page, the extension may stop working until it is updated. All of what it relies on is in [`src/content/gemini.ts`](src/content/gemini.ts); for other pages, in [`src/content/generic.ts`](src/content/generic.ts).
 - Generic mode without learning guesses: a page whose send button has no name, or that shows code blocks without `<pre>`, `<code>` or a monospace font, needs to be learned. A learned page that changes how it looks needs to be learned again; the status line says so when it finds no reply. How a page is learned is in [`src/content/learn.ts`](src/content/learn.ts) and [`src/content/layout.ts`](src/content/layout.ts).
 - Gemini follows the protocol well, but it is a protocol in text: now and then Gemini writes a call in the wrong shape, or forgets the instructions in a very long conversation. A call it cannot read gets an error back, so that Gemini can write it again. When the tool list changes, the next message carries the new list.
-- At most 10 calls of one reply run, one after the other; their results go back in one message. The instructions tell Gemini so; a call after the 10th gets an error back, and Gemini asks for it in its next reply.
+- At most 10 calls of one reply run, one after the other, except calls in a row of tools that only read (their server says so) and run without asking: those run side by side. Their results go back in one message, in order. The instructions tell Gemini so; a call after the 10th gets an error back, and Gemini asks for it in its next reply.
+- A results message holds 20,000 characters by default (*Behavior* in the options), shared by its results. A longer result is cut in the middle: its start and its end stay, with a line that says how much is missing. The instructions tell Gemini so, and to ask for the missing part by itself: local-mcp-bridge-server saves the whole output of a long command to a file and names it in the result, and numbers the lines `read_file` shows.
 - Images, audio and other binary output of tools reach Gemini only as a short note (`[image: image/png, 120 KB, not shown]`).
 - Only Chrome. Only the top frame of a page (not a chat inside an iframe).
 
@@ -219,6 +223,7 @@ npm run build     # dist/extension: load it with "Load unpacked"
 npm run e2e       # a test build in Chromium against a mock of Gemini's page and two mocks of other chat pages, built unlike each other
 npm run e2e:live  # against the real gemini.google.com, signed out (also as an unknown page, learned first)
 node e2e/obey.ts  # how often each Gemini model follows the instructions (after changing their wording)
+node e2e/edit.ts  # how often each Gemini model writes an edit_file that changes the file right
 ```
 
 With `localStorage["gmb-debug"] = "1"` on the page, the extension writes its steps to the console (its problems are written there always, as errors). With `localStorage["gmb-generic"] = "1"`, it uses generic mode on gemini.google.com too.

@@ -17,9 +17,9 @@ const obj = (properties: Record<string, object>, required: string[]) => ({ type:
 
 export const TOOLS: Tool[] = [
   { name: "run_command", description: "Run a command in the shell of the user's computer.", inputSchema: obj({ command: { type: "string" } }, ["command"]) },
-  { name: "read_file", description: "Read a text file.", inputSchema: obj({ path: { type: "string" } }, ["path"]) },
+  { name: "read_file", description: "Read a text file.", inputSchema: obj({ path: { type: "string" } }, ["path"]), annotations: { readOnlyHint: true } },
   { name: "write_file", description: "Write a text file.", inputSchema: obj({ path: { type: "string" }, content: { type: "string" } }, ["path", "content"]) },
-  { name: "list_directory", description: "List the files and folders in a folder.", inputSchema: obj({ path: { type: "string" } }, ["path"]) },
+  { name: "list_directory", description: "List the files and folders in a folder.", inputSchema: obj({ path: { type: "string" } }, ["path"]), annotations: { readOnlyHint: true } },
 ];
 
 const text = (t: string, isError = false): CallToolResult => ({ content: [{ type: "text", text: t }], ...(isError ? { isError: true } : {}) });
@@ -50,6 +50,8 @@ async function run(name: string, a: Record<string, unknown>, { home, work }: Fol
           }),
         );
       case "read_file":
+        // a file named slow-* takes a while: calls that run side by side end together
+        if (/(^|\/)slow-/.test(String(a.path))) await new Promise((r) => setTimeout(r, 800));
         return text(await readFile(path(a.path), "utf8"));
       case "write_file":
         await writeFile(path(a.path), String(a.content));
@@ -70,22 +72,47 @@ async function run(name: string, a: Record<string, unknown>, { home, work }: Fol
   }
 }
 
-function mcp(calls: string[], name: string, folders: Folders): Server {
+/** The instruction files the extension reads by itself: kept apart from the calls of the AI. */
+const INSTRUCTIONS = /(^|\/)(GEMINI|CLAUDE|AGENTS)\.md$/;
+
+interface Kept {
+  calls: string[];
+  instructionReads: string[];
+  /** Calls running now, and the most that ran at once. */
+  running: { now: number; most: number };
+}
+
+function mcp(rec: Kept, name: string, folders: Folders): Server {
   const { work } = folders;
   const instructions = work ? `A server for tests.\nWorking folder: ${work}. Relative paths in the tools start there; ~ is the home folder.` : "A server for tests.";
   const s = new Server({ name, version: "1.0.0" }, { capabilities: { tools: {} }, instructions });
   s.setRequestHandler(ListToolsRequestSchema, () => ({ tools: TOOLS }));
-  s.setRequestHandler(CallToolRequestSchema, (req) => {
-    calls.push(req.params.name);
-    return run(req.params.name, req.params.arguments ?? {}, folders);
+  s.setRequestHandler(CallToolRequestSchema, async (req) => {
+    const args = req.params.arguments ?? {};
+    if (req.params.name === "read_file" && INSTRUCTIONS.test(String(args.path))) {
+      rec.instructionReads.push(String(args.path));
+      return run(req.params.name, args, folders);
+    }
+    rec.calls.push(req.params.name);
+    rec.running.now++;
+    rec.running.most = Math.max(rec.running.most, rec.running.now);
+    try {
+      return await run(req.params.name, args, folders);
+    } finally {
+      rec.running.now--;
+    }
   });
   return s;
 }
 
 export interface TestServer {
   url: string;
-  /** Names of the tools called, in order. */
+  /** Names of the tools called, in order (the extension's own reads of instruction files apart). */
   calls: string[];
+  /** The paths of the instruction files the extension read by itself, in order. */
+  instructionReads: string[];
+  /** Calls running now, and the most that ran at once (set `most` to 0 to count again). */
+  running: { now: number; most: number };
   /** JSON-RPC methods received (requests and notifications), and "DELETE" for a session ended. */
   methods: string[];
   /** Lines of the performance log posted to /perf (answered as local-mcp-bridge-server does). */
@@ -104,6 +131,7 @@ export async function startTestServer(opts: { token?: string; sessions?: boolean
   const folders: Folders = { home: opts.home, work: opts.work };
   const sessions = new Map<string, StreamableHTTPServerTransport>();
   const calls: string[] = [];
+  const rec: Kept = { calls, instructionReads: [], running: { now: 0, most: 0 } };
   const methods: string[] = [];
   const perf: string[] = [];
   const name = opts.name ?? "test-server";
@@ -120,7 +148,7 @@ export async function startTestServer(opts: { token?: string; sessions?: boolean
       if (req.method === "DELETE") methods.push("DELETE");
       for (const m of Array.isArray(body) ? body : [body]) if (m && typeof (m as { method?: unknown }).method === "string") methods.push((m as { method: string }).method);
       if (!opts.sessions) {
-        const server = mcp(calls, name, folders);
+        const server = mcp(rec, name, folders);
         const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
         res.on("close", () => void transport.close());
         await server.connect(transport);
@@ -134,7 +162,7 @@ export async function startTestServer(opts: { token?: string; sessions?: boolean
           sessionIdGenerator: () => randomUUID(),
           onsessioninitialized: (id) => void sessions.set(id, t),
         });
-        await mcp(calls, name, folders).connect(t);
+        await mcp(rec, name, folders).connect(t);
         transport = t;
       }
       await transport.handleRequest(req, res, body);
@@ -144,6 +172,8 @@ export async function startTestServer(opts: { token?: string; sessions?: boolean
   return {
     url: `http://127.0.0.1:${(http.address() as AddressInfo).port}/mcp`,
     calls,
+    instructionReads: rec.instructionReads,
+    running: rec.running,
     methods,
     perf,
     folders,

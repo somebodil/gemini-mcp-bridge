@@ -6,7 +6,7 @@ import { join, resolve } from "node:path";
 import { chromium, type BrowserContext, type Page, type Worker } from "playwright";
 import type { Settings } from "../src/shared/config.ts";
 import { DEFAULT_SETTINGS } from "../src/shared/config.ts";
-import { startTestServer } from "./test-server.ts";
+import { startTestServer, type TestServer } from "./test-server.ts";
 
 /** The test build (npm run e2e makes it): it may go into a tab without a click on the toolbar. */
 export const EXTENSION = resolve(import.meta.dirname, "..", "dist", "extension-test");
@@ -28,6 +28,8 @@ export interface Harness {
   work?: string;
   /** Tools the test server ran, in order. */
   calls: string[];
+  /** The test server itself. */
+  server: TestServer;
   /** Lines of the performance log the test server got. */
   perf: string[];
   setSettings(s: Partial<Settings>): Promise<void>;
@@ -71,6 +73,7 @@ export async function startHarness(opts: { headless?: boolean; locale?: string; 
     dir,
     work,
     calls: server.calls,
+    server,
     perf: server.perf,
     setSettings,
     toggle: (page) =>

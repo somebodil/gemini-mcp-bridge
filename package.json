@@ -1,6 +1,6 @@
 {
   "name": "gemini-mcp-bridge",
-  "version": "0.8.4",
+  "version": "0.9.0",
   "description": "Chrome extension that lets Gemini on the web use the MCP tools of your own computer",
   "private": true,
   "type": "module",
