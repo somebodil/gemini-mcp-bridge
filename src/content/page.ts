@@ -47,6 +47,8 @@ export interface Page {
   replaceText(text: string): boolean;
   /** Sends what is in the input box; true when it went (the box emptied or the page started writing). */
   submit(): Promise<boolean>;
+  /** The user pressed the page's stop button. */
+  noteStop(): void;
 
   /** The user's Enter (trusted, without Shift) in the page's input box, with something in it to send. */
   isSendKey(e: KeyboardEvent): boolean;

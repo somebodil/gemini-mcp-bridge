@@ -49,7 +49,7 @@ import {
   type Progress,
 } from "./page.ts";
 import { timed } from "./perf.ts";
-import { EXPECT_IDLE_MS, SIGN_MAX_MS, signHolds, waitedOut } from "./waiting.ts";
+import { EXPECT_IDLE_MS, SEND_TRY_MS, SEND_WAIT_MS, SIGN_MAX_MS, signHolds, UNPROVEN_SIGN_MS, waitedOut } from "./waiting.ts";
 import { Card } from "./ui.ts";
 
 /** A reply's blocks unchanged this long (and the page not writing): the reply is finished. */
@@ -233,6 +233,10 @@ export class GenericPage implements Page {
   /** When the page began to show its stop button, and when it was last seen: 0 while it is not shown. */
   private generatingSince = 0;
   private generatingAt = 0;
+  /** The page's sign of writing was seen to come up after a message went out: it is the page's own. */
+  private signProven = false;
+  /** When the user last pressed the page's stop button. */
+  private stoppedAt = 0;
   private readonly cards = new Map<Element, Card>();
   private layout: Layout | null = null;
   private prog: Progress | null = null;
@@ -311,13 +315,27 @@ export class GenericPage implements Page {
     return typeText(ed, text);
   }
 
-  /** Presses the send button next to the input box; without one, or when it did nothing, Enter in the box. */
-  async submit(timeoutMs = 8000): Promise<boolean> {
+  /**
+   * Presses the send button next to the input box; without one, or when it did nothing, Enter in the box.
+   * A page that still writes (the reply before, whose call ran meanwhile) is waited for first: it takes no
+   * message then, and its sign of writing says nothing about this one.
+   */
+  async submit(timeoutMs = SEND_TRY_MS): Promise<boolean> {
     // the page's editor may take the new text into its own state a moment later
     await sleep(300);
     const ed = this.editor();
     if (!ed) return false;
     const gen = this.gen;
+    const asked = Date.now();
+    // a sign that was never seen to come up after a message is not believed for long (a wrong guess)
+    const busyUntil = asked + (this.signProven ? SEND_WAIT_MS : UNPROVEN_SIGN_MS);
+    while (this.isGenerating() && Date.now() < busyUntil) {
+      // the extension was turned off, or the user stopped the page: the message stays in the box
+      if (gen !== this.gen || this.stoppedAt > asked) return false;
+      await sleep(200);
+    }
+    // still shown: it is not the page's sign of writing, and does not tell below that the message went out
+    const signStuck = this.isGenerating();
     const start = Date.now();
     // a page learned to send with Ctrl+Enter: the keys the user presses there, before any button
     const keysFirst = this.layout?.sendKey === "mod";
@@ -328,7 +346,7 @@ export class GenericPage implements Page {
     // a page may make a new input box once the message is out
     const went = () => {
       const now = ed.isConnected ? ed : this.editor();
-      return !now || valueOf(now) === "" || this.isGenerating();
+      return !now || valueOf(now) === "" || (!signStuck && this.isGenerating());
     };
     // asked before trying again (it reads the page): a page may clear its box only once its server answered,
     // and then the message on the page tells
@@ -417,6 +435,11 @@ export class GenericPage implements Page {
     if ((this.clickedOn(e, resolve(l?.busy?.at)) || this.clickedOn(e, resolve(l?.send))) && this.isGenerating()) return true;
     const b = buttonOf(e);
     return !!b && STOP.test(nameOf(b));
+  }
+
+  /** The user pressed the page's stop button: a message that waits for the page to stop writing does not go out. */
+  noteStop(): void {
+    this.stoppedAt = Date.now();
   }
 
   /** By the learned writing indicator where the page has it; else a stop button near the input box. */
@@ -610,6 +633,7 @@ export class GenericPage implements Page {
     if (generating) {
       e.sawGenerating = true;
       e.signAt = now;
+      if (e.signOff) this.signProven = true;
       this.generatingSince ||= now;
     } else {
       e.signOff = true;

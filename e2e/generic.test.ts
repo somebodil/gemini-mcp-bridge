@@ -44,6 +44,8 @@ interface ChatOptions {
   steps?: number;
   /** Code blocks appear only a moment after the reply is finished (after the stop button went). */
   blocksAtEnd?: boolean;
+  /** The stop button stays this long after the last word of a reply. */
+  lingerMs?: number;
 }
 
 async function withChat(replies: string[], fn: (m: Mock) => Promise<void>, opts: ChatOptions = {}): Promise<void> {
@@ -54,11 +56,11 @@ async function withChat(replies: string[], fn: (m: Mock) => Promise<void>, opts:
   });
   try {
     await page.addInitScript(
-      ([r, i, ms, n, end]) => {
+      ([r, i, ms, n, end, linger]) => {
         localStorage.setItem("gmb-debug", "1");
-        Object.assign(window, { __replies: r, __initial: i, __stepMs: ms, __steps: n, __blocksAtEnd: end });
+        Object.assign(window, { __replies: r, __initial: i, __stepMs: ms, __steps: n, __blocksAtEnd: end, __lingerMs: linger });
       },
-      [replies, opts.initial ?? [], opts.stepMs ?? 150, opts.steps ?? 4, opts.blocksAtEnd ?? false] as const,
+      [replies, opts.initial ?? [], opts.stepMs ?? 150, opts.steps ?? 4, opts.blocksAtEnd ?? false, opts.lingerMs ?? 500] as const,
     );
     await page.goto("https://chat.example.test/");
     assert.equal(await h.toggle(page), true);
@@ -124,6 +126,26 @@ describe("generic mode", () => {
       assert.equal((await sent(m.page)).length, 2);
       assert.deepEqual(h.calls, ["list_directory"]);
     }));
+
+  it("a page that still shows its stop button when the results are ready: they wait in the box, and go out when it stops", () =>
+    withChat(
+      [call("list_directory", { path: h.dir }), "There is a-file.txt."],
+      async (m) => {
+        await say(m.page, "What is in my folder?");
+        await waitSent(m.page, 1);
+        // the call is run while the page still shows that it writes (its blocks stood still for a while)
+        await cardButton(m.page, "Run");
+        await m.page.waitForFunction(() => document.querySelector("chat-app")?.shadowRoot?.querySelector("textarea")?.value.includes("list_directory → ok"), null, { timeout: 20_000 });
+        // the page takes no message yet, and the results are not taken as sent
+        await m.page.waitForTimeout(2500);
+        assert.equal((await sent(m.page)).length, 1);
+        await waitSent(m.page, 2);
+        assert.ok((await sent(m.page))[1].startsWith(`${MARK.results}\n#1 list_directory → ok`));
+        await waitLog(m, /answer without calls/, 1, 40_000);
+        assert.equal((await sent(m.page)).length, 2);
+      },
+      { lingerMs: 16_000 },
+    ));
 
   it("an Auto tool of another site waits for Run here; Always allow here adds this site, and the next call runs", async () => {
     // the sites as they start: Gemini's

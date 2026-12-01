@@ -160,6 +160,7 @@ Your settings stay. The server updates the same way it was installed: `npx` take
 | The icon does nothing on a page | Chrome does not let extensions into some pages (`chrome://` pages, the Chrome Web Store). |
 | On a page other than gemini.google.com, nothing happens | Learn the page: corner button, then **Learn this page** (see [Other chat pages](#other-chat-pages-gemini-enterprise-and-others)). If it still does not work, copy the page structure and open an issue. |
 | *No reply found yet* on a learned page | The page changed since it was learned: press **Learn again** on that line. The line comes up three minutes after a message went out with nothing seen of its answer, or half a minute after the page stopped writing. |
+| The results of a call sit in the input box for a while | The page still writes (its stop button shows) and takes no message: the results go out by themselves when it stops. Pressing the stop button keeps them in the box. |
 | The AI thinks for minutes before it answers | Nothing to do. While the page shows that it writes (its stop button), the extension waits; it stops waiting for an answer only after ten minutes without any sign of it. |
 | Gemini says it cannot access your computer | Start a new chat: the instructions go with the first message of a chat. Check that the corner button is there and shows tools, and not *Off*. |
 | Gemini writes a call, but nothing happens | Look at the card under it: it may be waiting for **Run**. A call in a chat opened from the history never runs: only replies written while the page is open do. |

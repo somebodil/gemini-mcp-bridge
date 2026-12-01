@@ -12,6 +12,7 @@ import { looksLikeCall, MARK, parseCalls, resultsEnd, summarizeResults, TOOLS_HE
 import { problem } from "../shared/report.ts";
 import { caretToStart, dbg, selectAllIn, sleep, type Finished, type Item, type Page, type Progress } from "./page.ts";
 import { Card, collapse } from "./ui.ts";
+import { SEND_TRY_MS, SEND_WAIT_MS } from "./waiting.ts";
 
 const SEL = {
   editor: "rich-textarea .ql-editor",
@@ -164,10 +165,20 @@ function replaceText(text: string): boolean {
 /** Counts the stops: a send still trying when the extension was turned off gives up. */
 let stops = 0;
 
-async function submit(timeoutMs = 8000): Promise<boolean> {
+/** When the user last pressed Gemini's stop button. */
+let stoppedAt = 0;
+
+async function submit(timeoutMs = SEND_TRY_MS): Promise<boolean> {
   await sleep(300);
-  const end = Date.now() + timeoutMs;
   const gen = stops;
+  // Gemini still writes (the reply before, whose call ran meanwhile): it takes no message now. Waited for.
+  const asked = Date.now();
+  while (isGenerating() && Date.now() - asked < SEND_WAIT_MS) {
+    // the extension was turned off, or the user stopped Gemini: the message stays in the box
+    if (gen !== stops || stoppedAt > asked) return false;
+    await sleep(200);
+  }
+  const end = Date.now() + timeoutMs;
   let clickedAt = 0;
   let clicks = 0;
   while (Date.now() < end) {
@@ -257,6 +268,10 @@ export class GeminiPage implements Page {
 
   isStopClick(e: MouseEvent): boolean {
     return isStopButton(e.target);
+  }
+
+  noteStop(): void {
+    stoppedAt = Date.now();
   }
 
   address(): string {

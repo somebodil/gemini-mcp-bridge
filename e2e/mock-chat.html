@@ -136,11 +136,12 @@
               this.draw();
               if (i < steps) setTimeout(step, window.__stepMs ?? 150);
               else
+                // __lingerMs: the page shows its stop button long after the last word (it takes no message then)
                 setTimeout(() => {
                   address();
                   this.generating = false;
                   this.setButton();
-                }, 500);
+                }, window.__lingerMs ?? 500);
             };
             setTimeout(step, window.__stepMs ?? 150);
           }

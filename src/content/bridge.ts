@@ -396,6 +396,7 @@ export function startBridge(page: Page): () => void {
   function onClick(e: MouseEvent): void {
     if (!e.isTrusted || picker || fromUs(e)) return;
     if (page.isStopClick(e)) {
+      page.noteStop();
       userStopped = true;
       if (flow) flow = { stage: "stopped", at: Date.now() };
       return;
