@@ -272,8 +272,15 @@ export const letters = (s: string) => s.replace(/[^\p{L}\p{N}]+/gu, "");
 
 /** Text nodes under `root` (shadow roots included) whose text holds `needle`. */
 export function textNodesWith(root: Element, needle: string): Text[] {
+  return textNodesIn(treesUnder(root), needle);
+}
+
+/** The same for trees found already (treesUnder), in their order. */
+export function textNodesIn(trees: Iterable<Element | ShadowRoot>, needle: string): Text[] {
   const out: Text[] = [];
-  for (const tree of treesUnder(root)) {
+  for (const tree of trees) {
+    // most trees do not hold it at all: the browser tells that far faster than a walk through their text nodes
+    if (!(tree.textContent ?? "").includes(needle)) continue;
     const walker = document.createTreeWalker(tree, NodeFilter.SHOW_TEXT);
     for (let n = walker.nextNode(); n; n = walker.nextNode()) if ((n as Text).data.includes(needle)) out.push(n as Text);
   }

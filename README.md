@@ -224,6 +224,7 @@ npm run e2e       # a test build in Chromium against a mock of Gemini's page and
 npm run e2e:live  # against the real gemini.google.com, signed out (also as an unknown page, learned first)
 node e2e/obey.ts  # how often each Gemini model follows the instructions (after changing their wording)
 node e2e/edit.ts  # how often each Gemini model writes an edit_file that changes the file right
+node e2e/tick-cost.ts  # how long the extension's own work takes at each tick on a long conversation (after `node scripts/build.mjs --test`; after changing what it reads of the page)
 ```
 
 With `localStorage["gmb-debug"] = "1"` on the page, the extension writes its steps to the console (its problems are written there always, as errors). With `localStorage["gmb-generic"] = "1"`, it uses generic mode on gemini.google.com too.

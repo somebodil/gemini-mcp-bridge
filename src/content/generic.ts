@@ -19,7 +19,7 @@
 
 import { CALL_KEY, looksLikeCall, MARK, parseCalls } from "../shared/protocol.ts";
 import { problem } from "../shared/report.ts";
-import { busyNow, contains, deepText, findAll, letters, matchesPattern, resolve, textNodesWith, type Layout } from "./layout.ts";
+import { busyNow, contains, deepText, findAll, letters, matchesPattern, resolve, textNodesIn, textNodesWith, type Layout } from "./layout.ts";
 import {
   buttonOf,
   caretToStart,
@@ -38,7 +38,6 @@ import {
   selectAllIn,
   shadowOf,
   sleep,
-  treesUnder,
   STOP,
   typeText,
   usable,
@@ -60,13 +59,60 @@ const UNREADABLE_STABLE_MS = 6000;
 const NO_INDICATOR_STABLE_MS = 6000;
 /** A reply taken as finished without a call is watched this much longer: the page may only have paused in it. */
 const LATE_CALL_MS = 5 * 60_000;
+/** It is looked at again this often meanwhile (lookLate reads the whole page): not at every tick. */
+const LATE_LOOK_MS = 2000;
 
 const squash = (s: string) => s.replace(/\s+/g, "");
+/**
+ * One walk through the whole page for all that is looked for in its text and its code at a tick: each of them
+ * walking it by itself took most of the extension's time on a long conversation. Kept until the script that asked
+ * is done (the page cannot change before that), so whoever asks next in the same turn gets the same.
+ */
+interface Scan {
+  /** The page's body and every shadow root under it, as treesUnder gives them. */
+  trees: (Element | ShadowRoot)[];
+  /** Every <pre> and every <code> that is not in one, in page order. */
+  code: Element[];
+}
+
+let scanned: Scan | null = null;
+
+function scan(): Scan {
+  if (scanned) return scanned;
+  const top = document.body ?? document.documentElement;
+  const s: Scan = { trees: [top], code: [] };
+  const visit = (parent: Element | ShadowRoot, inPre: boolean): void => {
+    for (let el = parent.firstElementChild; el; el = el.nextElementSibling) {
+      if (isOurs(el)) continue;
+      const name = el.localName;
+      if (!inPre && (name === "pre" || name === "code")) s.code.push(el);
+      const pre = inPre || name === "pre";
+      const sr = shadowOf(el);
+      if (sr) {
+        s.trees.push(sr);
+        visit(sr, pre);
+      }
+      if (el.firstElementChild) visit(el, pre);
+    }
+  };
+  const own = shadowOf(top);
+  if (own) {
+    s.trees.push(own);
+    visit(own, false);
+  }
+  visit(top, false);
+  scanned = s;
+  queueMicrotask(() => {
+    scanned = null;
+  });
+  return s;
+}
+
 /** The text of the whole page, shadow roots included. */
 function pageText(): string {
-  const parts: string[] = [];
-  for (const tree of treesUnder(document.body ?? document.documentElement)) parts.push(tree.textContent ?? "");
-  return parts.join(" ");
+  return scan()
+    .trees.map((tree) => tree.textContent ?? "")
+    .join(" ");
 }
 
 /** Where text is not a message: the page's code, and its menus (a chat list names chats by their first message). */
@@ -79,8 +125,6 @@ function inMessage(n: Node): boolean {
 /** The calls a block holds, as one string to compare. */
 const callsOf = (text: string) => JSON.stringify(parseCalls([text]).calls.map((c) => [c.tool, c.arguments]));
 
-/** Inside these nothing is a button of the input box: code, icons, and what a native button holds. */
-const PRUNE_BUTTONS = new Set(["pre", "svg", "button", "select", "textarea"]);
 /**
  * Where the buttons of the input box are: the box around it with its buttons, and a strip above it (a stop button
  * may float over the box). A list of chats beside it is not there, however close.
@@ -95,6 +139,9 @@ const inZone = (r: DOMRect, z: ReturnType<typeof buttonZone>) => r.right > z.lef
 const NOT_THE_MESSAGE = /feedback|report|share|invite|survey|e-?mail|sms|피드백|신고|공유|초대|의견/i;
 /** A send button called just that. */
 const JUST_SEND = /^\s*(send|submit|send message|send prompt|보내기|전송|제출|메시지 보내기)\s*$/i;
+
+/** Inside these nothing is a button of the input box: code, icons, and what a native button holds. */
+const PRUNE_BUTTONS = new Set(["pre", "svg", "button", "select", "textarea"]);
 
 /**
  * A usable button named like `re` near `from`: in its parent, else its grandparent, and so on. For the send
@@ -151,25 +198,27 @@ function blockText(el: Element, text = deepText(el)): string {
 }
 
 /**
- * Code blocks under `root` (the page) in document order: <pre>, and <code> of more than one line outside one.
- * Where none holds a call but a call is on the page: the monospace boxes around it (a page that draws code
- * blocks without <pre> and <code>).
+ * Code blocks in document order, of the whole page or under `root`: <pre>, and <code> of more than one line
+ * outside one. Where none holds a call but a call is there: the monospace boxes around it (a page that draws
+ * code blocks without <pre> and <code>).
  */
-function codeBlocks(root: Element = document.body ?? document.documentElement): Block[] {
+function codeBlocks(root?: Element): Block[] {
+  const top = root ?? document.body ?? document.documentElement;
   const out: Block[] = [];
-  for (const el of deepElements(root, undefined, (e) => e.localName === "pre")) {
-    if (el.localName !== "pre" && el.localName !== "code") continue;
-    if (el.localName === "code" && el.closest("pre")) continue;
+  const take = (el: Element) => {
+    if (el.localName === "code" && el.closest("pre")) return;
     const text = el.textContent ?? "";
-    if (el.localName === "code" && !text.includes("\n")) continue;
-    if (looksLikeCall(text) && hidden(el)) continue;
+    if (el.localName === "code" && !text.includes("\n")) return;
+    if (looksLikeCall(text) && hidden(el)) return;
     out.push({ el: el as HTMLElement, text: blockText(el, text) });
-  }
+  };
+  if (!root) for (const el of scan().code) take(el);
+  else for (const el of deepElements(root, undefined, (e) => e.localName === "pre")) if (el.localName === "pre" || el.localName === "code") take(el);
   if (out.some((b) => looksLikeCall(b.text))) return out;
   const boxes = new Set<Element>();
-  for (const n of textNodesWith(root, CALL_KEY)) {
+  for (const n of root ? textNodesWith(root, CALL_KEY) : textNodesIn(scan().trees, CALL_KEY)) {
     let box: Element | null = null;
-    for (let a = n.parentElement ?? (n.parentNode instanceof ShadowRoot ? n.parentNode.host : null); a && a !== root; a = parentOf(a)) {
+    for (let a = n.parentElement ?? (n.parentNode instanceof ShadowRoot ? n.parentNode.host : null); a && a !== top; a = parentOf(a)) {
       if (isOurs(a) || a.localName === "pre" || a.localName === "code") {
         box = null;
         break;
@@ -221,7 +270,7 @@ export class GenericPage implements Page {
   /** Counts the stops: a send still trying when the extension was turned off gives up. */
   private gen = 0;
   /** The last message's reply, taken as finished without a call: watched a while longer (lookLate). */
-  private after: { e: Expect; since: number; until: number } | null = null;
+  private after: { e: Expect; since: number; until: number; lookedAt: number } | null = null;
   /** The end of the last message that went out, letters and digits only: while the page shows it, the conversation is the same. */
   private lastTail = "";
   /**
@@ -475,8 +524,8 @@ export class GenericPage implements Page {
 
   /** The instructions in a message of the conversation (not in a chat list that names chats by their first message). */
   instructionsOnPage(): boolean {
-    const root = resolve(this.layout?.list) ?? document.body ?? document.documentElement;
-    return textNodesWith(root, MARK.instructions).some(inMessage);
+    const list = resolve(this.layout?.list);
+    return (list ? textNodesWith(list, MARK.instructions) : textNodesIn(scan().trees, MARK.instructions)).some(inMessage);
   }
 
   expect(text: string, given?: string): void {
@@ -575,7 +624,7 @@ export class GenericPage implements Page {
       if (!after || n <= (e.before.get(key) ?? 0)) continue;
       if (e.sent.includes(key)) {
         // the same text as in the message (its example): not an answer where it is in the message, before its end
-        end ??= e.end ? (textNodesWith(document.body ?? document.documentElement, e.end).filter(inMessage).at(-1) ?? null) : null;
+        end ??= e.end ? (textNodesIn(scan().trees, e.end).filter(inMessage).at(-1) ?? null) : null;
         if (!end || b.el.compareDocumentPosition(end) & Node.DOCUMENT_POSITION_FOLLOWING) continue;
       }
       out.push(b);
@@ -591,6 +640,9 @@ export class GenericPage implements Page {
     const a = this.after;
     if (!a) return;
     const now = Date.now();
+    // it reads the whole page: not at every tick, for the minutes this goes on
+    if (now - a.lookedAt < LATE_LOOK_MS) return;
+    a.lookedAt = now;
     // the page still shows that it writes (a model that thinks for minutes before it writes its call): watched on
     if (now - a.since < SIGN_MAX_MS && this.isGenerating()) a.until = Math.max(a.until, now + LATE_CALL_MS);
     if (now > a.until) {
@@ -667,7 +719,7 @@ export class GenericPage implements Page {
       const stillLong = (!!reply && !this.layout?.busy && quiet > NO_INDICATOR_STABLE_MS) || (blind && quiet > NO_INDICATOR_STABLE_MS);
       if ((e.sawGenerating && !writing && quiet > STABLE_MS && (!byLayout.learned || reply)) || stillLong) {
         dbg("answer without calls");
-        this.after = { e, since: now, until: now + LATE_CALL_MS };
+        this.after = { e, since: now, until: now + LATE_CALL_MS, lookedAt: now };
         this.expecting = null;
         this.prog = null;
         return { items: () => [], present: () => true, given: e.given };
