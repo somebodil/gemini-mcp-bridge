@@ -38,7 +38,7 @@ describe("exposeTools", () => {
   });
 
   it("says which tools there are when one is missing", () => {
-    assert.equal(noSuchTool("x", ["a", "b"]), 'There is no tool named "x". Available tools: a, b.');
-    assert.equal(noSuchTool("x", []), 'There is no tool named "x". Available tools: none.');
+    assert.equal(noSuchTool("x", ["a", "b"]), 'There is no tool named "x". Available tools: a, b. Call one of these, with its name exactly as written here.');
+    assert.equal(noSuchTool("x", []), 'There is no tool named "x", and no tool is available now: the MCP server may not be connected. Do not call again: tell the user.');
   });
 });

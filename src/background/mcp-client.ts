@@ -221,9 +221,11 @@ export class McpClient {
     if (!res.ok) {
       done();
       const text = (await res.text().catch(() => "")).slice(0, 300);
-      // every error status, whatever the caller makes of it (400: the server could not read the message)
-      problem(`${this.url} answered ${body.method ?? "the reply to its request"} with HTTP ${res.status}${text ? `: ${text}` : ""}`);
-      const hint = res.status === 401 || res.status === 403 ? " Check the token in the extension's options." : "";
+      const refused = res.status === 401 || res.status === 403;
+      // every error status, whatever the caller makes of it (400: the server could not read the message); a
+      // refused token is the caller's to tell, once, with the server's name
+      if (!refused) problem(`${this.url} answered ${body.method ?? "the reply to its request"} with HTTP ${res.status}${text ? `: ${text}` : ""}`);
+      const hint = refused ? " The server is running, but did not take the token. Check the token in the extension's options: it must be the server's (shown again by: npx local-mcp-bridge-server token)." : "";
       throw new McpError("http", `HTTP ${res.status}${text ? `: ${text}` : ""}.${hint}`, res.status);
     }
     return { res, done };

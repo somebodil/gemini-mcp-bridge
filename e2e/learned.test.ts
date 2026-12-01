@@ -154,7 +154,8 @@ describe("generic mode, learned", () => {
       await c.page.keyboard.press("Enter");
       await waitSent(c.page, 2);
       const stuck = flowBox(c.page).filter({ hasText: "No reply found yet" });
-      await stuck.waitFor({ timeout: 20_000 });
+      // half a minute after the page stopped writing
+      await stuck.waitFor({ timeout: 60_000 });
       assert.match((await stuck.textContent()) ?? "", /learn the page/);
       await c.page.context().grantPermissions(["clipboard-read", "clipboard-write"], { origin: SITE });
       await stuck.getByRole("button", { name: "Copy page structure" }).click();

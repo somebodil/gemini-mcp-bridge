@@ -49,19 +49,17 @@ import {
   type Progress,
 } from "./page.ts";
 import { timed } from "./perf.ts";
+import { EXPECT_IDLE_MS, SIGN_MAX_MS, signHolds, waitedOut } from "./waiting.ts";
 import { Card } from "./ui.ts";
 
 /** A reply's blocks unchanged this long (and the page not writing): the reply is finished. */
 const STABLE_MS = 2000;
 /** The same for a block that cannot be read yet: it may be cut off while the page still writes. */
 const UNREADABLE_STABLE_MS = 6000;
-/** Past this, a stop button that never goes away (a wrong guess) does not hold the reply back. */
-const GENERATING_MAX_MS = 20_000;
-const EXPECT_MAX_MS = 5 * 60_000;
 /** A learned reply without a call and without a learned writing indicator: finished when it stood still this long. */
 const NO_INDICATOR_STABLE_MS = 6000;
 /** A reply taken as finished without a call is watched this much longer: the page may only have paused in it. */
-const LATE_CALL_MS = 90_000;
+const LATE_CALL_MS = 5 * 60_000;
 
 const squash = (s: string) => s.replace(/\s+/g, "");
 /** The text of the whole page, shadow roots included. */
@@ -195,6 +193,10 @@ interface Expect {
   sent: string;
   at: number;
   sawGenerating: boolean;
+  /** When the page last showed that it writes (0: not since the message went out). */
+  signAt: number;
+  /** The sign of writing was seen off since the message was about to go out: one that shows after that is the page's own. */
+  signOff: boolean;
   given?: string;
   /** The user's messages of the learned kind on the page when it went out, and how many. */
   mineBefore: WeakSet<Element>;
@@ -219,7 +221,7 @@ export class GenericPage implements Page {
   /** Counts the stops: a send still trying when the extension was turned off gives up. */
   private gen = 0;
   /** The last message's reply, taken as finished without a call: watched a while longer (lookLate). */
-  private after: { e: Expect; until: number } | null = null;
+  private after: { e: Expect; since: number; until: number } | null = null;
   /** The end of the last message that went out, letters and digits only: while the page shows it, the conversation is the same. */
   private lastTail = "";
   /**
@@ -465,6 +467,8 @@ export class GenericPage implements Page {
       sent: squash(text),
       at: Date.now(),
       sawGenerating: false,
+      signAt: 0,
+      signOff: !this.isGenerating(),
       given,
       mineBefore: new WeakSet(mine),
       mineCount: mine.length,
@@ -563,7 +567,10 @@ export class GenericPage implements Page {
   private lookLate(): void {
     const a = this.after;
     if (!a) return;
-    if (Date.now() > a.until) {
+    const now = Date.now();
+    // the page still shows that it writes (a model that thinks for minutes before it writes its call): watched on
+    if (now - a.since < SIGN_MAX_MS && this.isGenerating()) a.until = Math.max(a.until, now + LATE_CALL_MS);
+    if (now > a.until) {
       this.after = null;
       return;
     }
@@ -573,8 +580,8 @@ export class GenericPage implements Page {
     if (!blocks.length) return;
     dbg("a call after the reply looked finished");
     this.after = null;
-    this.expecting = { ...a.e, sawGenerating: false };
-    this.latest = { sig: "", since: Date.now() };
+    this.expecting = { ...a.e, sawGenerating: false, signAt: now };
+    this.latest = { sig: "", since: now };
   }
 
   tick(active: boolean, busy: boolean): Finished | null {
@@ -602,25 +609,30 @@ export class GenericPage implements Page {
     const generating = this.isGenerating();
     if (generating) {
       e.sawGenerating = true;
+      e.signAt = now;
       this.generatingSince ||= now;
-    } else this.generatingSince = 0;
-    // a stop button shown longer than this is a wrong guess (or one the page never takes away): no longer heeded
-    const writing = generating && now - this.generatingSince < GENERATING_MAX_MS;
-    if (writing) this.generatingAt = now;
+    } else {
+      e.signOff = true;
+      this.generatingSince = 0;
+    }
     const byLayout = this.awaitedByLayout(e);
     const reply = byLayout.reply;
     // in the learned reply every call block is the answer's (the message's own blocks are in the message)
     const blocks = byLayout.learned ? (reply ? this.blocksIn(reply).filter((b) => looksLikeCall(b.text)) : []) : this.fresh(e);
-    this.prog = { writing, replySeen: byLayout.learned ? !!reply : blocks.length > 0, calls: blocks.length, how: byLayout.learned ? "learned" : "guessed" };
-    for (const b of blocks) this.show(b, "waiting");
     // with the learned reply, its whole text tells whether it is still written
     // guessing, with nothing seen that shows the page writing: only the page as a whole standing still tells
     const blind = !byLayout.learned && !e.sawGenerating && !blocks.length;
     const sig = (reply ? `${squash(deepText(reply))}\u0001` : "") + blocks.map((b) => b.text).join("\u0000") + (blind ? `\u0002${pageText().length}` : "");
-    if (sig !== this.latest.sig) {
-      this.latest = { sig, since: now };
-      return null;
-    }
+    const changed = sig !== this.latest.sig;
+    if (changed) this.latest = { sig, since: now };
+    // the page's sign that it writes holds the reply back while it is to be believed (waiting.ts): one that came
+    // up after the message went out for as long as it shows and the answer moves, one that was there before
+    // (a wrong guess) only briefly
+    const writing = signHolds({ shown: generating, cameAfter: e.signOff, shownFor: generating ? now - this.generatingSince : 0, still: now - this.latest.since, calls: blocks.length > 0 });
+    if (writing) this.generatingAt = now;
+    this.prog = { writing, replySeen: byLayout.learned ? !!reply : blocks.length > 0, calls: blocks.length, how: byLayout.learned ? "learned" : "guessed" };
+    for (const b of blocks) this.show(b, "waiting");
+    if (changed) return null;
     // unchanged since the blocks last changed, and since the page stopped writing: a page may draw the code blocks
     // of a reply only as it finishes it
     const quiet = now - Math.max(this.latest.since, this.generatingAt);
@@ -631,13 +643,16 @@ export class GenericPage implements Page {
       const stillLong = (!!reply && !this.layout?.busy && quiet > NO_INDICATOR_STABLE_MS) || (blind && quiet > NO_INDICATOR_STABLE_MS);
       if ((e.sawGenerating && !writing && quiet > STABLE_MS && (!byLayout.learned || reply)) || stillLong) {
         dbg("answer without calls");
-        this.after = { e, until: now + LATE_CALL_MS };
+        this.after = { e, since: now, until: now + LATE_CALL_MS };
         this.expecting = null;
         this.prog = null;
         return { items: () => [], present: () => true, given: e.given };
       }
-      if (!writing && now - e.at > EXPECT_MAX_MS) {
-        problem(`No reply to the message was found within ${Math.round(EXPECT_MAX_MS / 1000)} s: the bridge stopped waiting for it. Learning the page may help.`);
+      // counted from the last sign of the answer (the page changed, or showed that it writes), not from the send
+      if (waitedOut(now, e.at, this.latest.since, e.signAt)) {
+        problem(
+          `No reply to the message was found: nothing of it showed for ${Math.round(EXPECT_IDLE_MS / 60_000)} minutes (${Math.round((now - e.at) / 60_000)} minutes after it was sent), and the bridge stopped waiting for it. Learning the page may help.`,
+        );
         this.expecting = null;
       }
       return null;

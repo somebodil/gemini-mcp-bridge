@@ -126,6 +126,8 @@ export interface ServerState {
   url: string;
   status: "off" | "connecting" | "ok" | "error";
   error?: string;
+  /** The server answered, but refused the token (HTTP 401 or 403): it runs, the token in the options is wrong. */
+  refused?: boolean;
   toolCount: number;
   serverName?: string;
 }

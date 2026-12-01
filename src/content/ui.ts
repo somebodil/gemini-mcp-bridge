@@ -609,7 +609,9 @@ export class Pill {
           ),
         );
       }
-      if (!state.servers.some((s) => s.status === "ok")) panel.append(h("div", { class: "small muted" }, t("noServer")));
+      // a server that refused the token runs: starting it is not what helps
+      if (state.servers.some((s) => s.refused)) panel.append(h("div", { class: "small err" }, t("badToken")));
+      else if (!state.servers.some((s) => s.status === "ok")) panel.append(h("div", { class: "small muted" }, t("noServer")));
     }
     if (this.handlers.generic) panel.append(h("div", { class: "small muted" }, t("genericPage")));
     const { learned, ai } = site;

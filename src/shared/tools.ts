@@ -30,5 +30,6 @@ export function exposeTools(servers: ServerTools[], policies: Record<string, Pol
 
 /** The message for a tool Gemini named that does not exist. */
 export function noSuchTool(name: string, available: string[]): string {
-  return `There is no tool named "${name}". Available tools: ${available.join(", ") || "none"}.`;
+  if (!available.length) return `There is no tool named "${name}", and no tool is available now: the MCP server may not be connected. Do not call again: tell the user.`;
+  return `There is no tool named "${name}". Available tools: ${available.join(", ")}. Call one of these, with its name exactly as written here.`;
 }

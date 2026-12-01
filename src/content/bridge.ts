@@ -28,10 +28,13 @@ const MAX_CALLS_PER_REPLY = 10;
 const NAV_RECHECK_MS = 4000;
 /** An event of the extension's own elements (the status button, a card): not the page's. */
 const fromUs = (e: Event) => e.composedPath().some((n) => n instanceof Element && isOurs(n));
-/** No reply seen this long after sending, the page not writing: the status line says so and what can be done. */
-const STUCK_MS = 45_000;
+/**
+ * No reply seen this long after sending, the page not writing: the status line says so and what can be done.
+ * Long, since an answer may take minutes to start (a model that thinks first) on a page that shows no sign of it.
+ */
+const STUCK_MS = 3 * 60_000;
 /** The same this long after the page stopped writing. */
-const STUCK_AFTER_WRITING_MS = 10_000;
+const STUCK_AFTER_WRITING_MS = 30_000;
 /** "Done" and "Stopped" stay this long in the status line. */
 const FLOW_SHOWN_MS = 6000;
 const TICK_MS = 400;
@@ -182,13 +185,13 @@ export function startBridge(page: Page): () => void {
   function callTool(tool: string, args: Record<string, unknown>, approved: boolean, signal: AbortSignal): Promise<CallReply> {
     const cancelled: CallReply = { ok: false, text: "Cancelled: the user left the conversation or turned the tools off.", durationMs: 0 };
     if (signal.aborted) return Promise.resolve(cancelled);
-    if (!alive()) return Promise.resolve({ ok: false, text: "The browser extension was reloaded; the call did not run.", durationMs: 0 });
+    if (!alive()) return Promise.resolve({ ok: false, text: "The browser extension was reloaded, so the call did not run. Tell the user to reload this page; then call again.", durationMs: 0 });
     return new Promise((resolve) => {
       let port: chrome.runtime.Port;
       try {
         port = chrome.runtime.connect({ name: "call" });
       } catch (e) {
-        resolve({ ok: false, text: `The call could not be passed to the browser extension (${String(e)}).`, durationMs: 0 });
+        resolve({ ok: false, text: `The call could not be passed to the browser extension (${String(e)}), so it did not run. Call it once more; if that fails too, tell the user to reload this page.`, durationMs: 0 });
         return;
       }
       let done = false;
@@ -214,11 +217,11 @@ export function startBridge(page: Page): () => void {
       const onAbort = () => finish(cancelled);
       signal.addEventListener("abort", onAbort, { once: true });
       port.onMessage.addListener((m: CallReply) => finish(m));
-      port.onDisconnect.addListener(() => finish({ ok: false, text: "The browser extension stopped during the call.", durationMs: 0 }));
+      port.onDisconnect.addListener(() => finish({ ok: false, text: "The browser extension stopped during the call: it may or may not have run. Check what it did before you call it again.", durationMs: 0 }));
       try {
         port.postMessage({ type: "call", tool, arguments: args, approved });
       } catch (e) {
-        finish({ ok: false, text: `The call could not be passed to the browser extension (${String(e)}).`, durationMs: 0 });
+        finish({ ok: false, text: `The call could not be passed to the browser extension (${String(e)}), so it did not run. Call it once more; if that fails too, tell the user to reload this page.`, durationMs: 0 });
       }
     });
   }
@@ -542,7 +545,7 @@ export function startBridge(page: Page): () => void {
       const decision = await row.ask(signal);
       if (decision === "deny") {
         row.set("denied");
-        return { tool: call.tool, ok: false, text: signal.aborted ? "Not run: the user left the conversation or turned the tools off." : "The user declined this call." };
+        return { tool: call.tool, ok: false, text: signal.aborted ? "Not run: the user left the conversation or turned the tools off." : "The user declined this call. Do not call it again unless they ask: go on without it, or ask them what they want instead." };
       }
       if (decision === "always") {
         known.policy = "auto";

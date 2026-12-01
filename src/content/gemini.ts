@@ -190,8 +190,11 @@ const RECLICK_MS = 2500;
 // Watching the replies
 
 const STABLE_MS = 1200;
-/** A message whose answer has not started in this time is no longer waited for. */
-const EXPECT_MAX_MS = 5 * 60_000;
+/**
+ * A message is no longer waited for when Gemini has not been writing for this long: counted from the send or from
+ * when it last wrote, so an answer that took long is still taken when it ends.
+ */
+const EXPECT_IDLE_MS = 10 * 60_000;
 
 /** The message this tab sent and waits for the answer to. */
 interface Expect {
@@ -199,6 +202,7 @@ interface Expect {
   print: string;
   /** Ids of the replies on the page when the message went out. */
   before: Set<string>;
+  /** When it went out, or when Gemini was last seen writing after that. */
   at: number;
   given?: string;
 }
@@ -302,9 +306,12 @@ export class GeminiPage implements Page {
       const last = queries().at(-1);
       if (last) this.expecting = { print: fingerprint(queryText(last)), before: replyIds(), at: Date.now() };
     }
-    // a reply that is being written is still awaited, however long it takes
-    if (this.expecting && !generating && Date.now() - this.expecting.at > EXPECT_MAX_MS) {
-      problem(`No reply to the message was found within ${EXPECT_MAX_MS / 60_000} minutes: the bridge stopped waiting for it. Gemini's page may have changed (the status menu has "Copy page structure").`);
+    // a reply that is being written is still awaited, however long it takes, and taken when it ends
+    if (this.expecting && generating) this.expecting.at = Date.now();
+    if (this.expecting && !generating && Date.now() - this.expecting.at > EXPECT_IDLE_MS) {
+      problem(
+        `No reply to the message was found: Gemini has not been writing for ${EXPECT_IDLE_MS / 60_000} minutes, and the bridge stopped waiting for it. Gemini's page may have changed (the status menu has "Copy page structure").`,
+      );
       this.expecting = null;
     }
     const list = responses();

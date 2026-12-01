@@ -18,6 +18,8 @@ interface Conn {
   info?: McpClient["info"];
   status: ServerState["status"];
   error?: string;
+  /** The server refused the token (HTTP 401 or 403). */
+  refused?: boolean;
   listedAt: number;
   pending?: Promise<void>;
   /** When the server answered 404 to the performance log (a version from before it): tried again a minute later. */
@@ -68,6 +70,7 @@ async function list(c: Conn): Promise<void> {
     c.info = c.client.info;
     c.status = "ok";
     c.error = undefined;
+    c.refused = false;
     c.listedAt = Date.now();
   } catch (e) {
     const error = e instanceof Error ? e.message : String(e);
@@ -75,6 +78,7 @@ async function list(c: Conn): Promise<void> {
     if (c.status !== "error" || c.error !== error) problem(`MCP server "${c.config.name}" (${c.config.url}): ${error}`, e);
     c.status = "error";
     c.error = error;
+    c.refused = refusedToken(e);
     c.tools = [];
     c.info = undefined;
     await c.client.close();
@@ -84,6 +88,21 @@ async function list(c: Conn): Promise<void> {
 }
 
 const live = () => [...conns.values()].filter((c) => c.status === "ok");
+
+const refusedToken = (e: unknown) => e instanceof McpError && e.kind === "http" && (e.status === 401 || e.status === 403);
+
+/**
+ * What the AI can do about a call that failed in the extension or on the way to the server: it reads the error as
+ * the result of its call, and without this it tries the same call again, or makes up an answer.
+ */
+function advice(e: unknown): string {
+  if (!(e instanceof McpError)) return "";
+  if (refusedToken(e)) return " The call did not run. You cannot fix this: tell the user what the error says, and call again when they say it is fixed.";
+  if (e.kind === "network") return " The call did not run. You cannot fix this: tell the user that the local MCP server does not answer (it is started with: npx local-mcp-bridge-server), and call again when they say it runs.";
+  if (e.kind === "timeout")
+    return " The tool was told to stop. If the work takes this long, do it in smaller steps, or start it in the background and look at its output with another call; the user can also raise the call timeout in the extension's options.";
+  return "";
+}
 
 /** The tools as they are on one site: there an "Auto" tool whose sites miss it is "ask". */
 function tools(settings: Settings, site: string) {
@@ -120,6 +139,7 @@ async function getState(refresh: boolean, site: string): Promise<BridgeState> {
       url: cfg.url,
       status: !settings.enabled || !cfg.enabled ? "off" : (c?.status ?? "connecting"),
       error: c?.error,
+      ...(c?.refused ? { refused: true } : {}),
       toolCount: c?.tools.length ?? 0,
       serverName: c?.info?.serverInfo?.name,
     };
@@ -143,7 +163,7 @@ async function callTool(name: string, args: Record<string, unknown>, approved: b
     return r;
   };
   const settings = await loadSettings();
-  if (!settings.enabled) return reply(false, "MCP Bridge is turned off in the browser.");
+  if (!settings.enabled) return reply(false, "MCP Bridge is turned off in the browser, so the call did not run. Do not call again: tell the user that the tools are off (the switch is in the extension's options).");
   await sync(settings, false);
   let exposed = tools(settings, site);
   let tool = exposed.visible.find((t) => t.name === name);
@@ -160,7 +180,7 @@ async function callTool(name: string, args: Record<string, unknown>, approved: b
   if (policy === "off") return reply(false, noSuchTool(name, exposed.visible.filter((t) => t.name !== name).map((t) => t.name)));
   if (policy !== "auto" && !approved) return reply(false, "This tool needs the user's approval.", true);
   const c = conns.get(tool.serverId);
-  if (!c) return reply(false, `The server of ${name} is not connected.`);
+  if (!c) return reply(false, `The MCP server that has ${name} is not connected now, so the call did not run. Tell the user (the local server is started with: npx local-mcp-bridge-server), and call again when they say it runs.`);
   // the page may have gone while the lists were fetched
   if (signal.aborted) return reply(false, "Cancelled.");
   try {
@@ -168,7 +188,7 @@ async function callTool(name: string, args: Record<string, unknown>, approved: b
     return reply(!r.isError, resultToText(r));
   } catch (e) {
     if (e instanceof McpError && (e.kind === "network" || e.kind === "http")) c.status = "error";
-    return reply(false, e instanceof Error ? e.message : String(e), false, e);
+    return reply(false, `${e instanceof Error ? e.message : String(e)}${advice(e)}`, false, e);
   }
 }
 
