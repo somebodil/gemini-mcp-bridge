@@ -6,7 +6,7 @@
 
 import type { BridgeState, CallReply, ExposedTool, Request } from "../shared/config.ts";
 import { t } from "../shared/i18n.ts";
-import { aiHomeNote, buildInstructions, buildToolsUpdate, formatResults, toolsHash, type Outcome, type ParsedCall } from "../shared/protocol.ts";
+import { aiHomeNote, buildInstructions, buildToolsUpdate, formatResults, MAX_CALLS_PER_REPLY, toolsHash, type Outcome, type ParsedCall } from "../shared/protocol.ts";
 import { failed, problem, problemOnce } from "../shared/report.ts";
 import { noSuchTool } from "../shared/tools.ts";
 import { layoutChange, letters, loadLayout, saveLayout, type Layout, type Role } from "./layout.ts";
@@ -23,7 +23,6 @@ type Flow =
   | { stage: "asking" | "running"; at: number; tool: string; i: number; n: number }
   | { stage: "sending" | "done" | "stopped"; at: number };
 
-const MAX_CALLS_PER_REPLY = 10;
 /** After the address changed, the conversation is looked at again this long: a page may draw the other one later. */
 const NAV_RECHECK_MS = 4000;
 /** An event of the extension's own elements (the status button, a card): not the page's. */

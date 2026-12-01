@@ -202,6 +202,7 @@ Read this before you allow a tool to run by itself.
 - The extension reads and writes Gemini's page, which Google can change at any time. When Gemini changes its page, the extension may stop working until it is updated. All of what it relies on is in [`src/content/gemini.ts`](src/content/gemini.ts); for other pages, in [`src/content/generic.ts`](src/content/generic.ts).
 - Generic mode without learning guesses: a page whose send button has no name, or that shows code blocks without `<pre>`, `<code>` or a monospace font, needs to be learned. A learned page that changes how it looks needs to be learned again; the status line says so when it finds no reply. How a page is learned is in [`src/content/learn.ts`](src/content/learn.ts) and [`src/content/layout.ts`](src/content/layout.ts).
 - Gemini follows the protocol well, but it is a protocol in text: now and then Gemini writes a call in the wrong shape, or forgets the instructions in a very long conversation. A call it cannot read gets an error back, so that Gemini can write it again. When the tool list changes, the next message carries the new list.
+- At most 10 calls of one reply run, one after the other; their results go back in one message. The instructions tell Gemini so; a call after the 10th gets an error back, and Gemini asks for it in its next reply.
 - Images, audio and other binary output of tools reach Gemini only as a short note (`[image: image/png, 120 KB, not shown]`).
 - Only Chrome. Only the top frame of a page (not a chat inside an iframe).
 

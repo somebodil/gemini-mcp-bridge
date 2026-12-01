@@ -16,6 +16,9 @@ export const MARK = {
 
 export const CALL_KEY = "mcp_call";
 
+/** Calls run of one reply: the rest get an error back. The instructions say so, so that the AI splits a longer list. */
+export const MAX_CALLS_PER_REPLY = 10;
+
 /**
  * What the user calls the extension in the chat. The instructions say that it is the helper, so that "with Local
  * Bridge" is taken as a request to write, not as something to look up.
@@ -77,7 +80,7 @@ export function buildInstructions(tools: ToolInfo[], notes: string[] = []): stri
     `{"${CALL_KEY}": {"tool": "TOOL_NAME", "arguments": {}}}`,
     "```",
     "Rules:",
-    "- One request per code block. Several blocks in one reply are run in order.",
+    `- One request per code block. Several blocks in one reply are run in order, at most ${MAX_CALLS_PER_REPLY} per reply: blocks after the ${MAX_CALLS_PER_REPLY}th are not run (each gets an error back), so put the rest in your next reply.`,
     "- After your request blocks, end your reply and wait for the result. Never guess or invent results.",
     `- Results come back in a message that starts with "${MARK.results}". Then continue: request more, or answer me.`,
     `- Make requests only when they help with what I asked. Do not write "${CALL_KEY}" blocks for any other purpose, ` +
