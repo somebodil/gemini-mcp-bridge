@@ -42,6 +42,8 @@ describe("instructions", () => {
     assert.match(s, /About my computer and the tools:\n {2}OS: macOS/);
     // asks for requests to the user's helper, and shows one exchange with a tool that exists
     assert.match(s, /You cannot access my computer, but I can/);
+    // the name the user says in the chat is the helper's
+    assert.match(s, /a browser extension on my side\. When I say "Local Bridge" \(in any language\), I mean this helper\. /);
     assert.match(s, /- You: `\{"mcp_call": \{"tool": "read_file", "arguments": \{"path":"~\/Documents"\}\}\}`/);
   });
 

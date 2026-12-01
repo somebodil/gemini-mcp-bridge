@@ -26,7 +26,7 @@ Gemini on the web has no API for outside tools, so the extension works through t
    The block is read with `JSON.parse` exactly as Gemini wrote it: nothing in it is fixed or guessed. A block `JSON.parse` cannot read does not run; its error goes onto the card, into the console, and back to Gemini, which writes the call again.
 4. The extension types the results into the input box and sends them. On the page they collapse into a chip too. Gemini continues: it calls more tools or answers you.
 
-Gemini does not know an extension exists. It follows the instructions in the conversation, as it would follow any other instructions.
+Gemini has no connection to the extension. All it knows of it is what the instructions say: that you have a helper on your side, a browser extension, which runs its requests. It follows them as it would follow any other instructions.
 
 ## Install
 
@@ -87,6 +87,7 @@ On the options page (later: right-click the extension's icon, then **Options**; 
 
 Open [Gemini](https://gemini.google.com/app) and click the extension's icon: **ON** appears on it, and a button in the lower right corner of the page. Start a new chat, and ask something that needs your computer, for example *"What are the largest files in my Downloads folder?"*.
 
+- In the chat, call the extension **Local Bridge**, and the working folder of local-mcp-bridge-server (0.9.2 and later) **the workspace**, in any language: the instructions tell the AI both names. For example: *"Read notes.txt in the workspace with Local Bridge."*
 - The button in the corner shows the state (*MCP · 4 tools*). Click it to see the servers, to turn the tools off for this chat, or to turn the extension off in this tab. Drag it elsewhere if it covers something; it keeps the place for the site.
 - The extension stays on in the tab when you reload the page. It goes off when you click the icon again, when the tab goes to another site, or when you close the tab. Other tabs are not touched.
 - Each call gets a card under it. Press **Run** to run it, **Always allow here** to let that tool run without asking from now on on this site (the site joins the sites of the *Auto* tools, so the other *Auto* tools run there without asking too), or **Deny**.

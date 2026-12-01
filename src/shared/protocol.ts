@@ -17,6 +17,12 @@ export const MARK = {
 export const CALL_KEY = "mcp_call";
 
 /**
+ * What the user calls the extension in the chat. The instructions say that it is the helper, so that "with Local
+ * Bridge" is taken as a request to write, not as something to look up.
+ */
+export const SPOKEN_NAME = "Local Bridge";
+
+/**
  * A code block is a call (or a broken one) only when it holds the key in quotes, not when it only names it. Single
  * and curly quotes count too, so that a call written with them is reported, not passed over.
  */
@@ -59,6 +65,7 @@ export function buildInstructions(tools: ToolInfo[], notes: string[] = []): stri
   return [
     `${MARK.instructions}: follow these for the rest of this conversation]`,
     "You cannot access my computer, but I can, and I have a helper for it: MCP Bridge, a browser extension on my side. " +
+      `When I say "${SPOKEN_NAME}" (in any language), I mean this helper. ` +
       "When you need something from my computer (a folder listing, a file, the output of a command, or another tool below), " +
       "ask me for it with a request block in the format below. My helper runs the request on my computer and sends you the result " +
       "as my next message.",
