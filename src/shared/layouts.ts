@@ -12,25 +12,6 @@ export type Locator = string[];
 /** Elements of one kind: a selector each of them matches, looked for through shadow roots. */
 export type Pattern = string;
 
-/** Which AI answers on a site, as it said itself in its reply to the test message. */
-export type Ai = "claude" | "chatgpt" | "gemini" | "other";
-
-/**
- * What the test message lets the AI answer for "ai", and the AI each answer is: ChatGPT answers "codex", the
- * agent on the command line whose folder it gets. null is none of the three.
- */
-const ANSWERS = new Map<string, Ai>([
-  ["gemini", "gemini"],
-  ["codex", "chatgpt"],
-  ["claude", "claude"],
-  ["null", "other"],
-]);
-
-/** The AI the reply's "ai" names; undefined for anything but the answers the test message allows (no answer). */
-export function aiNamed(said: string | undefined): Ai | undefined {
-  return ANSWERS.get((said ?? "").trim().toLowerCase());
-}
-
 export interface Layout {
   v: 1;
   /** When it was learned (or last changed by hand). */
@@ -50,8 +31,6 @@ export interface Layout {
   code?: Pattern;
   /** Roles the user picked by hand. */
   picked?: Role[];
-  /** Which AI answers here: the instructions tell it its own folder on the user's computer. */
-  ai?: Ai;
 }
 
 export const LAYOUTS_KEY = "layouts";

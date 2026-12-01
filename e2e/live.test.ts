@@ -207,7 +207,6 @@ describe("real Gemini as an unknown page, learned first", { skip: !live && "set 
     for (const role of ["input", "send", "mine", "reply", "code"]) {
       assert.ok(roles.some((r) => r.startsWith(`${role}=ok`) || r.startsWith(`${role}=unsure`)), `${role} learned: ${roles.join(" | ")}`);
     }
-    assert.equal((layouts["https://gemini.google.com"] as { ai?: string } | undefined)?.ai, "gemini", "the reply said it is Gemini");
     await page.locator("gmb-status button", { hasText: "Close" }).click();
 
     // operating with what was learned
@@ -231,10 +230,10 @@ describe("real Gemini as an unknown page, learned first", { skip: !live && "set 
   });
 });
 
-// gemini.google.com is learned like any page: Gemini says which AI it is, and the instructions then tell it its own
-// folder and the project's in the working folder. It finds its skills in both: folders made for the test in the
-// test server's home (~ of its file tools) and working folder; and the project's instructions in the working folder.
-describe("real Gemini, learned: its own folder", { skip: !live && "set GMB_LIVE=1 to run against gemini.google.com" }, () => {
+// The instructions tell Gemini its own folder and the project's in the working folder. It finds its skills in
+// both: folders made for the test in the test server's home (~ of its file tools) and working folder; and the
+// project's instructions in the working folder.
+describe("real Gemini: its own folder", { skip: !live && "set GMB_LIVE=1 to run against gemini.google.com" }, () => {
   let h: Harness;
   before(async () => {
     h = await startHarness({ work: "proj" });
@@ -243,7 +242,7 @@ describe("real Gemini, learned: its own folder", { skip: !live && "set GMB_LIVE=
     await h?.close();
   });
 
-  it("says it is Gemini when the page is learned, then finds its skills and the project's instructions in the working folder", { timeout: 600_000 }, async () => {
+  it("finds its skills and the project's instructions in the working folder", { timeout: 600_000 }, async () => {
     const id = randomBytes(3).toString("hex");
     const skill = `otter-${id}`;
     const projectSkill = `heron-${id}`;
@@ -265,19 +264,6 @@ describe("real Gemini, learned: its own folder", { skip: !live && "set GMB_LIVE=
     await editor.waitFor({ timeout: 30_000 });
     assert.equal(await h.toggle(page), true);
     await page.waitForFunction(() => document.querySelector("gmb-status")?.shadowRoot?.textContent?.includes("tools"), null, { timeout: 15_000 });
-
-    const learnBox = page.locator("gmb-status .learn");
-    await page.locator("gmb-status .pill").click();
-    await page.locator("gmb-status button", { hasText: "Learn this page" }).click();
-    await editor.click();
-    await page.waitForFunction(() => document.querySelector<HTMLElement>("rich-textarea .ql-editor")?.innerText.includes("gmb_test"));
-    await page.getByRole("button", { name: /send message/i }).click();
-    await learnBox.filter({ hasText: "Everything seen" }).waitFor({ timeout: 120_000 });
-    await page.locator("gmb-status button", { hasText: "Stop learning" }).click();
-    await learnBox.filter({ hasText: "What the extension learned" }).waitFor();
-    const reply = await page.locator("model-response").last().innerText();
-    assert.equal(await learnBox.locator("[data-ai]").getAttribute("data-ai"), "gemini", `the reply: ${reply}`);
-    await page.locator("gmb-status button", { hasText: "Close" }).click();
 
     // an answer that has all these words, and no tool call in it
     const ask = async (question: string, words: string[]) => {

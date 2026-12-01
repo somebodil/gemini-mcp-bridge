@@ -7,11 +7,11 @@
 import type { BridgeState, CallReply, ExposedTool, Request } from "../shared/config.ts";
 import { t } from "../shared/i18n.ts";
 import {
-  aiHomeNote,
   buildInstructions,
   buildToolsUpdate,
   formatResults,
-  instructionPaths,
+  homeNote,
+  INSTRUCTION_PATHS,
   RESULT_CHARS,
   toolsHash,
   withoutLineNumbers,
@@ -22,7 +22,7 @@ import {
 import { failed, problem, problemOnce } from "../shared/report.ts";
 import { noSuchTool } from "../shared/tools.ts";
 import { runSteps, unreadable, type Step } from "./calls.ts";
-import { layoutChange, letters, loadLayout, saveLayout, type Ai, type Layout, type Role } from "./layout.ts";
+import { layoutChange, letters, loadLayout, saveLayout, type Layout, type Role } from "./layout.ts";
 import { checkLayout, Learner, outlineItems, withPicked, type RoleResult } from "./learn.ts";
 import { Overlay } from "./overlay.ts";
 import { Picker } from "./picker.ts";
@@ -77,7 +77,7 @@ export function startBridge(page: Page): () => void {
   let lastAddress = page.address();
   /** Hash of the instructions this tab last sent. */
   let lastGiven: string | undefined;
-  /** What the extension learned about this site: which AI answers there, and on a page it does not know, its parts. */
+  /** What the extension learned about this site (pages other than gemini.google.com). */
   let layout: Layout | null = null;
   /** While the user teaches the page: the extension only watches. */
   let learner: Learner | null = null;
@@ -197,18 +197,17 @@ export function startBridge(page: Page): () => void {
   }
 
   /** The instruction files read last, and when: read again once they are as old as the tool list may be. */
-  let files: { ai: Ai; at: number; value: InstructionFiles } | null = null;
+  let files: { at: number; value: InstructionFiles } | null = null;
 
   /**
    * The AI's instruction files as they are now, read by the extension itself with a read_file of the servers (one
    * turned off is not used): the AI gets them with the instructions, without a call of its own.
    */
-  async function instructionFiles(ai: Ai): Promise<InstructionFiles> {
-    if (files?.ai === ai && Date.now() - files.at <= STATE_MAX_AGE_MS) return files.value;
-    const paths = instructionPaths(ai);
+  async function instructionFiles(): Promise<InstructionFiles> {
+    if (files && Date.now() - files.at <= STATE_MAX_AGE_MS) return files.value;
     const reader = state?.tools.find((t) => t.original === "read_file");
     const value: InstructionFiles = {};
-    if (paths && reader) {
+    if (reader) {
       const read = async (path: string): Promise<string | undefined> => {
         const ctrl = new AbortController();
         const timer = setTimeout(() => ctrl.abort(), FILE_WAIT_MS);
@@ -221,11 +220,11 @@ export function startBridge(page: Page): () => void {
           clearTimeout(timer);
         }
       };
-      [value.own, value.project] = await Promise.all([read(paths.own), read(paths.project)]);
+      [value.own, value.project] = await Promise.all([read(INSTRUCTION_PATHS.own), read(INSTRUCTION_PATHS.project)]);
       if (value.own === undefined) delete value.own;
       if (value.project === undefined) delete value.project;
     }
-    files = { ai, at: Date.now(), value };
+    files = { at: Date.now(), value };
     return value;
   }
 
@@ -334,11 +333,9 @@ export function startBridge(page: Page): () => void {
         const parts: string[] = [];
         const cur = state;
         if (cur && cur.enabled && cur.tools.length) {
-          // the AI of the site (Gemini unless learned otherwise) gets its own folder told, and its instruction files
-          // as they are now, with what the servers say about the computer
-          const ai = layout?.ai ?? "gemini";
-          const home = aiHomeNote(ai, await instructionFiles(ai));
-          const notes = home ? [...cur.notes, home] : cur.notes;
+          // the AI gets its own folder told, and its instruction files as they are now, with what the servers say
+          // about the computer
+          const notes = [...cur.notes, homeNote(await instructionFiles())];
           const hash = toolsHash(cur.tools, notes);
           const had = await givenHash();
           if (had !== hash) {
@@ -692,10 +689,10 @@ export function startBridge(page: Page): () => void {
   }
 
   // -------------------------------------------------------------------------------------------------------
-  // Learning the page
+  // Learning the page (generic mode)
 
   function startLearning(): void {
-    if (stopped) return;
+    if (page.kind !== "generic" || stopped) return;
     stopPicking();
     results = null;
     overlay.hide();
@@ -734,7 +731,7 @@ export function startBridge(page: Page): () => void {
   }
 
   function startPicking(role: Role): void {
-    if (stopped) return;
+    if (page.kind !== "generic" || stopped) return;
     picker?.close();
     picking = { role, current: "" };
     picker = new Picker(
@@ -783,8 +780,6 @@ export function startBridge(page: Page): () => void {
     return {
       kind: "results",
       saved: results.saved,
-      // what the kept layout says, once one is kept
-      ai: results.saved ? (layout?.ai ?? null) : undefined,
       message: results.message,
       roles: results.roles.map((r) => ({ role: r.role, found: r.found, detail: short(r.el), note: r.note })),
     };
@@ -803,7 +798,7 @@ export function startBridge(page: Page): () => void {
       state,
       chatOn: chatOn(),
       notice,
-      site: { learned: layout?.at ?? null, ai: layout?.ai ?? null },
+      site: page.kind === "generic" ? { learned: layout?.at ?? null } : null,
       learn: learnBox(),
       flow: flowNow,
       avoid: () => inputAreaRects(learner?.inputArea() ?? page.inputArea()),
@@ -820,7 +815,7 @@ export function startBridge(page: Page): () => void {
     // the service worker reconnects changed servers by itself: no need to list every server again
     if (changes.settings) void refreshState(false);
     // learned in another tab of the site, or forgotten on the options page
-    const l = layoutChange(changes);
+    const l = page.kind === "generic" ? layoutChange(changes) : undefined;
     if (l !== undefined) {
       setLayout(l);
       render();
@@ -866,10 +861,11 @@ export function startBridge(page: Page): () => void {
   document.addEventListener("visibilitychange", onVisible);
   const timer = setInterval(timed("tick", tick), TICK_MS);
   void refreshState();
-  void loadLayout().then((l) => {
-    setLayout(l);
-    render();
-  });
+  if (page.kind === "generic")
+    void loadLayout().then((l) => {
+      setLayout(l);
+      render();
+    });
   render();
   dbg("started", page.kind);
   return stop;

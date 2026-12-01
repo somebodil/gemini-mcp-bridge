@@ -92,8 +92,6 @@ describe("readSites", () => {
 
 describe("Auto per site", () => {
   const settings = (s: Partial<Settings>) => normalizeSettings({ ...DEFAULT_SETTINGS, ...s });
-  // what 0.4.0 and before kept: a list per tool
-  const old = (s: { policies: Settings["policies"]; autoSites?: unknown }) => normalizeSettings(s as unknown as Partial<Settings>);
 
   it("one list for every Auto tool, Gemini at first; an emptied list stays empty", () => {
     assert.deepEqual(settings({ policies: { a: "auto", b: "ask" } }).autoSites, [GEMINI_SITE]);
@@ -108,15 +106,8 @@ describe("Auto per site", () => {
     assert.deepEqual(settings({ autoSites: [" x ", "x", "", 3, null, "y"] }).autoSites, ["x", "y"]);
     // @ts-expect-error: not a list
     assert.deepEqual(settings({ autoSites: "x" }).autoSites, [GEMINI_SITE]);
-  });
-
-  it("a list per tool, kept before, becomes one list of the sites of the Auto tools", () => {
-    const s = old({ policies: { a: "auto", b: "auto", c: "ask", d: "auto" }, autoSites: { a: [GEMINI_SITE], b: [" https://chat\\.test", GEMINI_SITE, 3], c: ["https://ask\\.test"] } });
-    // d had no list: it ran on Gemini; c is not Auto, so its sites never counted
-    assert.deepEqual(s.autoSites, [GEMINI_SITE, "https://chat\\.test"]);
-    assert.deepEqual(old({ policies: { a: "auto" }, autoSites: { a: [] } }).autoSites, [], "an emptied list stays empty");
-    assert.deepEqual(old({ policies: { a: "ask" }, autoSites: {} }).autoSites, [GEMINI_SITE]);
-    assert.deepEqual(old({ policies: JSON.parse('{"toString": "auto"}') as Settings["policies"], autoSites: {} }).autoSites, [GEMINI_SITE], "a name every object inherits");
+    // @ts-expect-error: not a list either (0.4.0 and before kept one per tool)
+    assert.deepEqual(settings({ policies: { a: "auto" }, autoSites: { a: ["https://chat\\.test"] } }).autoSites, [GEMINI_SITE]);
   });
 
   it("the Auto tools are asked about on a site the patterns miss", () => {

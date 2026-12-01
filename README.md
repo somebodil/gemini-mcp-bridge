@@ -6,7 +6,7 @@ It works only in the tabs where you turn it on: click its icon in Chrome's toolb
 
 This is the Chrome extension. It works with a local MCP server, because an extension cannot touch your computer by itself:
 
-- **[local-mcp-bridge-server](https://github.com/somebodil/local-mcp-bridge-server)**, the matching server: shell and file tools, plus any MCP servers you list. Start it with `npx local-mcp-bridge-server`. Until its 0.6.0 it was called gemini-mcp-bridge-server: [moving over](https://github.com/somebodil/local-mcp-bridge-server#from-gemini-mcp-bridge-server) keeps its token.
+- **[local-mcp-bridge-server](https://github.com/somebodil/local-mcp-bridge-server)**, the matching server: shell and file tools, plus any MCP servers you list. Start it with `npx local-mcp-bridge-server`.
 - **Any other MCP server** on `127.0.0.1` or `localhost` that speaks Streamable HTTP.
 
 ## How it works
@@ -51,7 +51,7 @@ cd myproject && npx local-mcp-bridge-server
 The first start makes a config file with a random token and prints what the extension needs:
 
 ```
-local-mcp-bridge-server 0.10.0
+local-mcp-bridge-server 0.11.0
   URL:    http://127.0.0.1:7341/mcp
   Token:  3q2-...
   Config: /home/you/.config/local-mcp-bridge-server/config.json (new)
@@ -97,21 +97,15 @@ Open [Gemini](https://gemini.google.com/app) and click the extension's icon: **O
 
 ### Its own folder and instructions
 
-The extension tells the AI of a chat page where its own folder on your computer is, the one its agent on the command line uses, and where the project's own instructions and skills are: in the working folder, the folder local-mcp-bridge-server was started in (0.9.0 and later). Where the two differ, the project's come first. The AI is Gemini, unless the page was learned and its AI said otherwise.
+The extension tells Gemini where its own folder on your computer is, the one its agent on the command line (Gemini CLI) uses, and where the project's own instructions and skills are: in the working folder, the folder local-mcp-bridge-server was started in (0.9.0 and later). Where the two differ, the project's come first. It does so on every chat page, gemini.google.com or another: the AI of a page is taken to be Gemini.
 
-| AI | Folder | Instructions | Skills | The project's, in the working folder |
-|---|---|---|---|---|
-| Gemini | `~/.gemini` | `~/.gemini/GEMINI.md` | `~/.gemini/skills` | `GEMINI.md`, `.gemini/skills` |
-| ChatGPT | `~/.codex` | `~/.codex/AGENTS.md` | `~/.codex/skills` | `AGENTS.md`, `.codex/skills` |
-| Claude | `~/.claude` | `~/.claude/CLAUDE.md` | `~/.claude/skills` | `CLAUDE.md`, `.claude/skills` |
+| Folder | Instructions | Skills | The project's, in the working folder |
+|---|---|---|---|
+| `~/.gemini` | `~/.gemini/GEMINI.md` | `~/.gemini/skills` | `GEMINI.md`, `.gemini/skills` |
 
-On another page, which AI answers there, the AI says itself, once per site: click the corner button, then **Learn this page** (on gemini.google.com too), click the input box and send the test message that goes in. Its reply names the AI, with one of `gemini`, `codex` (ChatGPT answers this too) and `claude`, or `null` for none of them. The steps are the same on every page: see [Learn the page](#other-chat-pages-gemini-enterprise-and-others) below.
-
-From then on, the instructions of each new conversation there carry one more line, for example: *Your own folder on my computer is ~/.gemini: your standing instructions are in ~/.gemini/GEMINI.md, your skills in ~/.gemini/skills (a folder for each skill, whose SKILL.md says when and how to use it). In the working folder, GEMINI.md and .gemini/skills (where there are) are that project's own instructions and skills, and come first where they differ from yours.* The two instruction files themselves go along too, as they are when the message goes out: the extension reads them with the server's `read_file` before it sends (not when `read_file` is *Off*; also when it is *Ask*, since the extension and not the AI picks these two files). So the AI has them from the first message, without a call of its own. A file over 20,000 characters is only named, for the AI to read; a file that is not there is left out. When one changes, the next message carries it anew. The skills the AI reads with the tools when it needs them, like any other file: with your **Run**, or by itself if you set the tool to *Auto*.
+The instructions of each new conversation carry one more line: *Your own folder on my computer is ~/.gemini: your standing instructions are in ~/.gemini/GEMINI.md, your skills in ~/.gemini/skills (a folder for each skill, whose SKILL.md says when and how to use it). In the working folder, GEMINI.md and .gemini/skills (where there are) are that project's own instructions and skills, and come first where they differ from yours.* The two instruction files themselves go along too, as they are when the message goes out: the extension reads them with the server's `read_file` before it sends (not when `read_file` is *Off*; also when it is *Ask*, since the extension and not the AI picks these two files). So the AI has them from the first message, without a call of its own. A file over 20,000 characters is only named, for the AI to read; a file that is not there is left out. When one changes, the next message carries it anew. The skills the AI reads with the tools when it needs them, like any other file: with your **Run**, or by itself if you set the tool to *Auto*.
 
 A conversation already going gets all this with your next message. Started again in another folder, the server names that one, and a message soon after tells the AI: the extension asks the server again once its list is half a minute old, or at once with **Refresh** under the corner button.
-
-The corner button's panel and the options page show the AI of each learned site. A learned AI other than these three gets no such line.
 
 ### Other chat pages (Gemini Enterprise and others)
 
@@ -119,12 +113,12 @@ On a page other than gemini.google.com, for example Gemini Enterprise (`vertexai
 
 **Learn the page** (once per site). Click the corner button, then **Learn this page**:
 
-1. Click the input box: a test message goes in. It asks for one short JSON code block back, with the name of the AI that answers.
+1. Click the input box: a test message goes in. It asks for one short JSON code block back.
 2. Send it, with the send button or Enter (Ctrl+Enter on a page that sends that way: the extension then leaves Enter alone there and sends with Ctrl+Enter too). Meanwhile the extension only watches: nothing goes along with the message, and no tool runs.
 3. A list of steps fills in as the extension sees each part: the input box, the send button, what shows that the page is writing (most often a stop button), your message, the reply, and the code block in it. When everything was seen, press **Stop learning**.
 4. The extension lists what it learned and outlines each part on the page: ✓ sure, ? a guess, ✗ not found. If a part is wrong, press **Pick** beside it and click the right element on the page: ↑ goes one layer out, ↓ back in, ← and → go to the element before and after it in the same layer, Enter picks, Esc cancels. The **?** beside it shows a table of what to pick for each part. Or press **Learn again**.
 
-What it learned is kept for the site (its address without the path) and used in every tab of it. The options page lists the learned sites; delete one to go back to guessing there. On gemini.google.com, whose page the extension knows, the same learning only tells it which AI answers.
+What it learned is kept for the site (its address without the path) and used in every tab of it. The options page lists the learned sites; delete one to go back to guessing there. gemini.google.com is not learned: the extension knows its page.
 
 **Not learned,** the extension guesses: the input box is the box you type in, the send and stop buttons are found by their names (*Send*, *Submit*, *Stop*, *보내기*, *중지*), and a tool call is a code block that appears after your message went out (also inside web components).
 
@@ -188,12 +182,12 @@ Read this before you allow a tool to run by itself.
 - **MCP servers:** any number of them, each with a URL and an optional token (sent as `Authorization: Bearer`). If two servers have a tool of the same name, the server's name goes in front of it.
 - **Tools:** *Ask*, *Auto* or *Off* for each tool. Gemini is not told about tools that are off.
     - Under the tools, while one is *Auto*: the sites where the *Auto* tools run without asking, one list for all of them, one regular expression per line. A pattern has to match the whole address of the site (scheme, host and port, no path), case aside: `https://gemini\.google\.com`, `https://(chat|www)\.example\.com`, `http://127\.0\.0\.1:\d+`. `gemini\.google\.com` alone matches nothing (no `https://`), and `.*` matches every site.
-    - **Check** says which lines are not regular expressions and why, which lines match any site, which have a plain `.` (it matches any character, so `https://gemini.google.com` matches `https://gemini-google.com` too: write `\.`), and which line matches the address in *Address to try the patterns on*. The list is saved when you leave the box, and only when every line is a regular expression. With no line, the *Auto* tools are asked about everywhere. Lists kept per tool by 0.4.0 and before become one list of all their sites.
+    - **Check** says which lines are not regular expressions and why, which lines match any site, which have a plain `.` (it matches any character, so `https://gemini.google.com` matches `https://gemini-google.com` too: write `\.`), and which line matches the address in *Address to try the patterns on*. The list is saved when you leave the box, and only when every line is a regular expression. With no line, the *Auto* tools are asked about everywhere.
 - **Behavior:**
     - Send the results by itself, or leave them in the input box.
     - How many characters of output go into one message (20,000 by default).
     - The time limit of a call.
-- **Learned pages:** the chat pages learned, each with when it was learned, which AI answers there, and which parts were found or picked by hand. Delete one to go back to guessing on it, and to forget its AI.
+- **Learned pages:** the chat pages learned, each with when it was learned and which parts were found or picked by hand. Delete one to go back to guessing on it.
 - **Performance log** (off by default): to find out why a page is slow. In the tabs where the extension is on, it writes down
     - each click or key that took 100 ms or more to show its effect (what Chrome's *Interaction to Next Paint* measures), each frame of 150 ms or more, and how much of that time was the extension's own work;
     - every minute, how much time the extension took and in which of its functions.

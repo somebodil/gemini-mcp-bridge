@@ -1,7 +1,6 @@
 // The performance log (an option): a slow click and a long frame are written down with the extension's share,
-// with a summary of the extension's time; the lines show on the options page, go to local-mcp-bridge-server (by
-// either of its names) and to no other server, carry no text of the page, and nothing is measured or kept while
-// the option is off.
+// with a summary of the extension's time; the lines show on the options page, go to local-mcp-bridge-server and
+// to no other server, carry no text of the page, and nothing is measured or kept while the option is off.
 
 import assert from "node:assert/strict";
 import { after, describe, it } from "node:test";
@@ -83,18 +82,6 @@ describe("performance log", () => {
     assert.deepEqual(await stored(h), []);
     assert.equal(h.perf.length, before);
     await options.close();
-    await page.close();
-  });
-
-  it("sends them to the server of the former name too, gemini-mcp-bridge-server (until its 0.6.0)", async () => {
-    const { h, page } = await setUp("gemini-mcp-bridge-server");
-    await page.click("#b");
-    await waitLine(h, /slow click/);
-    const until = Date.now() + 15_000;
-    while (!h.perf.some((l) => l.includes("slow click"))) {
-      if (Date.now() > until) throw new Error(`the server got no slow click: ${h.perf.join("\n")}`);
-      await new Promise((r) => setTimeout(r, 200));
-    }
     await page.close();
   });
 

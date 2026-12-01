@@ -5,8 +5,6 @@
 // {"mcp_call": {...}}, and the extension sends the results back as the next message. Everything here is pure
 // so that it can be tested without a browser.
 
-import type { Ai } from "./layouts.ts";
-
 export const MARK = {
   instructions: "[MCP Bridge · tool instructions",
   instructionsEnd: "[End of MCP Bridge instructions]",
@@ -121,25 +119,32 @@ export function buildToolsUpdate(tools: ToolInfo[], notes: string[] = []): strin
   ].join("\n");
 }
 
-/** Where each AI keeps its own instructions and skills, as its agent on the command line does: folder, instructions file. */
-const AI_HOMES: Record<Exclude<Ai, "other">, [string, string]> = {
-  claude: [".claude", "CLAUDE.md"],
-  chatgpt: [".codex", "AGENTS.md"],
-  gemini: [".gemini", "GEMINI.md"],
-};
+/** Where Gemini keeps its own instructions and skills, as its agent on the command line does: its folder in the home folder, and the instructions file. */
+const HOME_DIR = ".gemini";
+const HOME_FILE = "GEMINI.md";
+
+/** The AI's instruction files as they are now: in its own folder, and in the working folder. undefined: none. */
+export interface InstructionFiles {
+  own?: string;
+  project?: string;
+}
+
+/** Where they are: in its own folder, and in the working folder (relative). */
+export const INSTRUCTION_PATHS = { own: `~/${HOME_DIR}/${HOME_FILE}`, project: HOME_FILE } as const;
+
+/** An instruction file longer than this is only named. */
+const FILE_CHARS = 20000;
 
 /**
- * The note that tells the AI of the site where its instructions and skills are: its own in its folder in the home
- * folder, the project's in the working folder (the folder local-mcp-bridge-server was started in, which the
- * server's notes name). null when it is not one of the three.
+ * The note that tells the AI where its instructions and skills are: its own in its folder in the home folder, the
+ * project's in the working folder (the folder local-mcp-bridge-server was started in, which the server's notes
+ * name), and the two instruction files themselves where they were read.
  */
-export function aiHomeNote(ai: Ai | undefined, files: InstructionFiles = {}): string | null {
-  if (!ai || ai === "other") return null;
-  const [dir, file] = AI_HOMES[ai];
+export function homeNote(files: InstructionFiles = {}): string {
   const lines = [
-    `Your own folder on my computer is ~/${dir}: your standing instructions are in ~/${dir}/${file}, your skills in ~/${dir}/skills ` +
+    `Your own folder on my computer is ~/${HOME_DIR}: your standing instructions are in ${INSTRUCTION_PATHS.own}, your skills in ~/${HOME_DIR}/skills ` +
       "(a folder for each skill, whose SKILL.md says when and how to use it). " +
-      `In the working folder, ${file} and ${dir}/skills (where there are) are that project's own instructions and skills, and come first where they differ from yours.`,
+      `In the working folder, ${HOME_FILE} and ${HOME_DIR}/skills (where there are) are that project's own instructions and skills, and come first where they differ from yours.`,
   ];
   const show = (name: string, text: string | undefined, intro: string) => {
     if (text === undefined) return;
@@ -149,25 +154,9 @@ export function aiHomeNote(ai: Ai | undefined, files: InstructionFiles = {}): st
     }
     lines.push(`${intro} Follow them:`, `----- ${name} -----`, text.replace(/\s+$/, ""), `----- end of ${name} -----`);
   };
-  show(`~/${dir}/${file}`, files.own, `Your standing instructions, from ~/${dir}/${file} as it is now.`);
-  show(`${file} in the working folder`, files.project, `This project's instructions, from ${file} in the working folder as it is now; they come first where they differ from yours.`);
+  show(INSTRUCTION_PATHS.own, files.own, `Your standing instructions, from ${INSTRUCTION_PATHS.own} as it is now.`);
+  show(`${HOME_FILE} in the working folder`, files.project, `This project's instructions, from ${HOME_FILE} in the working folder as it is now; they come first where they differ from yours.`);
   return lines.join("\n");
-}
-
-/** The instruction files of the AI as they are now: in its own folder, and in the working folder. undefined: none. */
-export interface InstructionFiles {
-  own?: string;
-  project?: string;
-}
-
-/** An instruction file longer than this is only named. */
-const FILE_CHARS = 20000;
-
-/** Where the AI's instruction files are: in its own folder, and in the working folder (relative). */
-export function instructionPaths(ai: Ai): { own: string; project: string } | null {
-  if (ai === "other") return null;
-  const [dir, file] = AI_HOMES[ai];
-  return { own: `~/${dir}/${file}`, project: file };
 }
 
 /** The text of a file as read_file gives it: without the line numbers, nor the line saying which lines (local-mcp-bridge-server 0.10.0 and later). */

@@ -85,7 +85,7 @@ export function normalizeSettings(got: Partial<Settings> | undefined): Settings 
           }))
       : DEFAULT_SETTINGS.servers,
     policies,
-    autoSites: siteList(s.autoSites, policies),
+    autoSites: siteList(s.autoSites),
     autoSend: s.autoSend !== false,
     maxResultChars: num(s.maxResultChars, DEFAULT_SETTINGS.maxResultChars, 1000, 200000),
     callTimeoutSec: num(s.callTimeoutSec, DEFAULT_SETTINGS.callTimeoutSec, 5, 3600),
@@ -93,18 +93,10 @@ export function normalizeSettings(got: Partial<Settings> | undefined): Settings 
   };
 }
 
-/**
- * The sites of the "Auto" tools, without blanks or repeats; an emptied list stays empty. Kept per tool (0.4.0 and
- * before), they become one list of the sites of every "Auto" tool, where one without a list there (stored before
- * there were sites) ran on Gemini.
- */
-function siteList(v: unknown, policies: Record<string, Policy>): string[] {
-  const clean = (l: unknown) => (Array.isArray(l) ? l.filter((x): x is string => typeof x === "string").map((x) => x.trim()).filter(Boolean) : [GEMINI_SITE]);
-  if (Array.isArray(v)) return [...new Set(clean(v))];
-  if (typeof v !== "object" || !v) return [GEMINI_SITE];
-  const perTool = v as Record<string, unknown>;
-  const auto = Object.keys(policies).filter((k) => policies[k] === "auto");
-  return auto.length ? [...new Set(auto.flatMap((k) => clean(Object.hasOwn(perTool, k) ? perTool[k] : undefined)))] : [GEMINI_SITE];
+/** The sites of the "Auto" tools, without blanks or repeats; an emptied list stays empty, and what is not a list is Gemini alone. */
+function siteList(v: unknown): string[] {
+  if (!Array.isArray(v)) return [GEMINI_SITE];
+  return [...new Set(v.filter((x): x is string => typeof x === "string").map((x) => x.trim()).filter(Boolean))];
 }
 
 /** The extension asks only for 127.0.0.1 and localhost: these are the URLs it can reach. */
