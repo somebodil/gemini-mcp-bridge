@@ -12,7 +12,6 @@ import {
   buildToolsUpdate,
   formatResults,
   instructionPaths,
-  MAX_CALLS_PER_REPLY,
   RESULT_CHARS,
   toolsHash,
   withoutLineNumbers,
@@ -22,10 +21,12 @@ import {
 } from "../shared/protocol.ts";
 import { failed, problem, problemOnce } from "../shared/report.ts";
 import { noSuchTool } from "../shared/tools.ts";
+import { runSteps, unreadable, type Step } from "./calls.ts";
 import { layoutChange, letters, loadLayout, saveLayout, type Ai, type Layout, type Role } from "./layout.ts";
 import { checkLayout, Learner, outlineItems, withPicked, type RoleResult } from "./learn.ts";
 import { Overlay } from "./overlay.ts";
 import { Picker } from "./picker.ts";
+import { callOverPort, notRun } from "./port.ts";
 import { dbg, deepTarget, editableOf, inputAreaRects, isOurs, pageStructure, short, sleep, type Finished, type Page } from "./page.ts";
 import { measure, perfRunning, startPerf, stopPerf, timed } from "./perf.ts";
 import { installPageStyle, pageIsDark, Pill, removePageStyle, setTheme, type FlowView, type LearnBox, type Notice, type Row } from "./ui.ts";
@@ -228,49 +229,10 @@ export function startBridge(page: Page): () => void {
     return value;
   }
 
-  /** One call through a port: pinged while it runs (keeps the service worker alive), dropped on abort (stops it). */
+  /** One call to the service worker (port.ts); not from a script the extension left behind. */
   function callTool(tool: string, args: Record<string, unknown>, approved: boolean, signal: AbortSignal): Promise<CallReply> {
-    const cancelled: CallReply = { ok: false, text: "Cancelled: the user left the conversation or turned the tools off.", durationMs: 0 };
-    if (signal.aborted) return Promise.resolve(cancelled);
-    if (!alive()) return Promise.resolve({ ok: false, text: "The browser extension was reloaded, so the call did not run. Tell the user to reload this page; then call again.", durationMs: 0 });
-    return new Promise((resolve) => {
-      let port: chrome.runtime.Port;
-      try {
-        port = chrome.runtime.connect({ name: "call" });
-      } catch (e) {
-        resolve({ ok: false, text: `The call could not be passed to the browser extension (${String(e)}), so it did not run. Call it once more; if that fails too, tell the user to reload this page.`, durationMs: 0 });
-        return;
-      }
-      let done = false;
-      const ping = setInterval(() => {
-        try {
-          port.postMessage({ type: "ping" });
-        } catch {
-          // the disconnect handler reports it
-        }
-      }, 20_000);
-      const finish = (r: CallReply) => {
-        if (done) return;
-        done = true;
-        clearInterval(ping);
-        signal.removeEventListener("abort", onAbort);
-        try {
-          port.disconnect();
-        } catch {
-          // gone already
-        }
-        resolve(r);
-      };
-      const onAbort = () => finish(cancelled);
-      signal.addEventListener("abort", onAbort, { once: true });
-      port.onMessage.addListener((m: CallReply) => finish(m));
-      port.onDisconnect.addListener(() => finish({ ok: false, text: "The browser extension stopped during the call: it may or may not have run. Check what it did before you call it again.", durationMs: 0 }));
-      try {
-        port.postMessage({ type: "call", tool, arguments: args, approved });
-      } catch (e) {
-        finish({ ok: false, text: `The call could not be passed to the browser extension (${String(e)}), so it did not run. Call it once more; if that fails too, tell the user to reload this page.`, durationMs: 0 });
-      }
-    });
+    if (!signal.aborted && !alive()) return Promise.resolve(notRun("The browser extension was reloaded, so the call did not run. Tell the user to reload this page; then call again."));
+    return callOverPort(tool, args, approved, signal);
   }
 
   async function copy(text: string): Promise<boolean> {
@@ -527,69 +489,18 @@ export function startBridge(page: Page): () => void {
     run = ctrl;
     try {
       await freshState();
-      const outcomes: Outcome[] = [];
-      let count = 0;
-      const total = Math.min(
-        MAX_CALLS_PER_REPLY,
-        items.reduce((n, it) => n + it.calls.length, 0),
-      );
       // the calls of every block in reply order, the blocks that could not be read in their places
-      type Step = { problem: Outcome } | { call: ParsedCall; row: Row };
-      const steps: Step[] = [];
+      const steps: Step<Row>[] = [];
       for (const it of items) {
         const rows = it.card.setCalls(it.calls, it.problems, "waiting");
         for (const p of it.problems) {
           // in the DevTools console of the page, whether or not gmb-debug is on
           problem(`A call in the reply could not be read: ${p.error}\nThe reply wrote:\n${p.snippet}`);
-          steps.push({
-            problem: {
-              tool: "mcp_call",
-              ok: false,
-              text: `${p.error}\nYou wrote: ${p.snippet}\nWrite the call again as {"mcp_call": {"tool": "TOOL_NAME", "arguments": {...}}} in a code block.`,
-            },
-          });
+          steps.push({ problem: unreadable(p) });
         }
         it.calls.forEach((call, k) => steps.push({ call, row: rows[k] }));
       }
-      const runs = (step: Step | undefined): step is { call: ParsedCall; row: Row } => !!step && "call" in step;
-      for (let k = 0; k < steps.length; ) {
-        const step = steps[k];
-        if (!runs(step)) {
-          outcomes.push(step.problem);
-          k++;
-          continue;
-        }
-        if (ctrl.signal.aborted) {
-          step.row.set("skipped");
-          k++;
-          continue;
-        }
-        if (count >= MAX_CALLS_PER_REPLY) {
-          count++;
-          step.row.set("skipped");
-          outcomes.push({ tool: step.call.tool, ok: false, text: `Not run: at most ${MAX_CALLS_PER_REPLY} calls per reply. Call it again in the next reply.` });
-          k++;
-          continue;
-        }
-        // calls in a row (in one block or in several) that only read and run without asking: side by side, their
-        // results in order
-        let last = k;
-        while (last < steps.length && count + (last - k) < MAX_CALLS_PER_REPLY) {
-          const next = steps[last];
-          if (!runs(next) || !sideBySide(next.call.tool)) break;
-          last++;
-        }
-        if (last - k > 1) {
-          const first = count;
-          count += last - k;
-          const batch = steps.slice(k, last).filter(runs);
-          outcomes.push(...(await Promise.all(batch.map((b, j) => runCall(b.call, b.row, ctrl.signal, first + j + 1, total)))));
-          k = last;
-          continue;
-        }
-        outcomes.push(await runCall(step.call, step.row, ctrl.signal, ++count, total));
-        k++;
-      }
+      const outcomes = await runSteps(steps, { signal: ctrl.signal, sideBySide, run: (call, row, i, n) => runCall(call, row, ctrl.signal, i, n) });
       // the user went to another chat or turned the tools off: the results do not go anywhere
       if (ctrl.signal.aborted) return;
       if (!f.present()) {
