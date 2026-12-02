@@ -12,9 +12,9 @@
 import { TEST_BUILD } from "../shared/dom.ts";
 
 /** Interactions that took at least this long to show are written down (Chrome counts 200 ms and more as poor). */
-export const SLOW_INTERACTION_MS = 100;
+const SLOW_INTERACTION_MS = 100;
 /** Frames that took at least this long are written down (Chrome reports frames of 50 ms and more). */
-export const LONG_FRAME_MS = 150;
+const LONG_FRAME_MS = 150;
 const FLUSH_MS = TEST_BUILD ? 1000 : 10_000;
 const SUMMARY_MS = TEST_BUILD ? 3000 : 60_000;
 /** Chrome reports an interaction after its paint: the extension's work is kept this long to be matched to it. */

@@ -27,7 +27,7 @@ function fewDigits(s: string): boolean {
 }
 
 /** A class a framework did not make up for this load, and that does not tell a state. */
-export function stableClass(c: string): boolean {
+function stableClass(c: string): boolean {
   if (c.length > 40 || !/^[A-Za-z_-][\w-]*$/.test(c) || !fewDigits(c)) return false;
   if (MADE_UP_PREFIX.test(c) || STATE_WORDS.test(c)) return false;
   // a hash: upper and lower case letters and a digit, nothing between them

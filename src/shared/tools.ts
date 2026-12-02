@@ -1,6 +1,6 @@
 // Which tools Gemini sees, under which names, and how each may run.
 
-import type { ExposedTool, Policy } from "./config.ts";
+import { DEFAULT_POLICY, type ExposedTool, type Policy } from "./config.ts";
 import type { ToolInfo } from "./protocol.ts";
 
 export interface ServerTools {
@@ -11,7 +11,7 @@ export interface ServerTools {
 
 /**
  * Tool names as Gemini sees them: the server's own name, with the server's name in front only when two servers
- * share it. A tool without a policy is asked about; "off" ones are not shown to Gemini.
+ * share it. A tool without a policy runs by itself (DEFAULT_POLICY); "off" ones are not shown to Gemini.
  */
 export function exposeTools(servers: ServerTools[], policies: Record<string, Policy>): { visible: ExposedTool[]; hidden: ExposedTool[] } {
   const count = new Map<string, number>();
@@ -21,7 +21,7 @@ export function exposeTools(servers: ServerTools[], policies: Record<string, Pol
   for (const s of servers) {
     for (const t of s.tools) {
       const name = (count.get(t.name) ?? 0) > 1 ? `${s.name}__${t.name}` : t.name;
-      const tool: ExposedTool = { ...t, name, original: t.name, serverId: s.id, policy: (Object.hasOwn(policies, name) ? policies[name] : undefined) ?? "ask" };
+      const tool: ExposedTool = { ...t, name, original: t.name, serverId: s.id, policy: (Object.hasOwn(policies, name) ? policies[name] : undefined) ?? DEFAULT_POLICY };
       (tool.policy === "off" ? hidden : visible).push(tool);
     }
   }

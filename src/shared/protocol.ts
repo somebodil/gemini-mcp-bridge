@@ -21,7 +21,7 @@ export const MAX_CALLS_PER_REPLY = 10;
  * What the user calls the extension in the chat. The instructions say that it is the helper, so that "with Local
  * Bridge" is taken as a request to write, not as something to look up.
  */
-export const SPOKEN_NAME = "Local Bridge";
+const SPOKEN_NAME = "Local Bridge";
 
 /**
  * A code block is a call (or a broken one) only when it holds the key in quotes, not when it only names it. Single
@@ -355,7 +355,7 @@ export function formatResults(outcomes: Outcome[], maxChars: number): string {
 }
 
 /** How the line that stands for a cut middle begins. */
-export const CUT_MARK = "...[";
+const CUT_MARK = "...[";
 
 /**
  * A text cut to about `max` characters: its start and its end stay (half each, at line ends when one is near),

@@ -3,6 +3,8 @@
 import type { ToolInfo } from "./protocol.ts";
 
 export type Policy = "ask" | "auto" | "off";
+/** How a tool without a setting runs: by itself. "Ask" and "Off" are the user's choice, tool by tool. */
+export const DEFAULT_POLICY: Policy = "auto";
 
 export interface ServerConfig {
   id: string;
@@ -24,7 +26,7 @@ export interface Behavior {
 export interface Settings extends Behavior {
   enabled: boolean;
   servers: ServerConfig[];
-  /** Per exposed tool name. A tool without an entry is asked about. */
+  /** Per exposed tool name. A tool without an entry runs by itself (DEFAULT_POLICY). */
   policies: Record<string, Policy>;
   callTimeoutSec: number;
   /** The performance log (content/perf.ts): off unless the user turns it on. */

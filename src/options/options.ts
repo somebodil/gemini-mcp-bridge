@@ -3,6 +3,7 @@
 // meanwhile.
 
 import {
+  DEFAULT_POLICY,
   DEFAULT_URL,
   isLocalUrl,
   loadSettings,
@@ -156,7 +157,7 @@ function renderTools(): void {
       ["off", t("optOff")],
     ] as const) {
       const o = h("option", { value: v }, label);
-      if ((own(settings.policies, tool.name) ?? "ask") === v) o.selected = true;
+      if ((own(settings.policies, tool.name) ?? DEFAULT_POLICY) === v) o.selected = true;
       select.append(o);
     }
     select.addEventListener("change", () => void update((s) => void (s.policies[tool.name] = select.value as Policy)));

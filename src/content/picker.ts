@@ -21,7 +21,7 @@ SHEET.replaceSync(`
 `);
 
 /** The innermost element of the page at a point, through shadow roots (closed ones by the boxes), the extension's own left out. */
-export function deepElementAt(x: number, y: number): Element | null {
+function deepElementAt(x: number, y: number): Element | null {
   let el: Element | null = document.elementsFromPoint(x, y).find((e) => !isOurs(e)) ?? null;
   for (let i = 0; el && i < 20; i++) {
     const sr = shadowOf(el);

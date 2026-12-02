@@ -6,13 +6,13 @@ import { join, resolve } from "node:path";
 import { chromium, type BrowserContext, type Page, type Worker } from "playwright";
 import type { Settings } from "../src/shared/config.ts";
 import { DEFAULT_SETTINGS } from "../src/shared/config.ts";
-import { startTestServer, type TestServer } from "./test-server.ts";
+import { startTestServer, TOOLS, type TestServer } from "./test-server.ts";
 
 /** The test build (npm run e2e makes it): it may go into a tab without a click on the toolbar. */
 export const EXTENSION = resolve(import.meta.dirname, "..", "dist", "extension-test");
 export const TOKEN = "e2e-token-0123456789abcdef";
 
-/** Settings where these tools run without asking. */
+/** Settings where these tools run without asking (the others of the test server are asked about: setSettings). */
 export const auto = (...tools: string[]): Partial<Settings> => ({ policies: Object.fromEntries(tools.map((t) => [t, "auto"])) });
 
 export interface Harness {
@@ -29,6 +29,7 @@ export interface Harness {
   server: TestServer;
   /** Lines of the performance log the test server got. */
   perf: string[];
+  /** The tools of the test server are set to Ask unless `s` says otherwise: most tests are about what a call waits for. */
   setSettings(s: Partial<Settings>): Promise<void>;
   /** Turns the bridge on in the page's tab, or off where it is on, as a click on the extension's icon does. */
   toggle(page: Page): Promise<boolean>;
@@ -57,7 +58,8 @@ export async function startHarness(opts: { headless?: boolean; locale?: string; 
     if (p.url().startsWith("chrome-extension://") && p.url().endsWith("options.html")) void p.close();
   });
   const setSettings = async (s: Partial<Settings>) => {
-    const settings: Settings = { ...DEFAULT_SETTINGS, servers: [{ id: "local", name: "local", url, token: TOKEN, enabled: true }], ...s };
+    const policies = { ...Object.fromEntries(TOOLS.map((t) => [t.name, "ask" as const])), ...s.policies };
+    const settings: Settings = { ...DEFAULT_SETTINGS, servers: [{ id: "local", name: "local", url, token: TOKEN, enabled: true }], ...s, policies };
     await current().evaluate((v) => chrome.storage.local.set({ settings: v }), settings);
   };
   await setSettings({});

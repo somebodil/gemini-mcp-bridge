@@ -21,7 +21,7 @@ Gemini on the web has no API for outside tools, so the extension works through t
    {"mcp_call": {"tool": "read_file", "arguments": {"path": "~/notes/todo.md"}}}
    ```
 
-3. The extension shows a card under the block. It runs the call when you press **Run**, or at once for tools you allowed. The call goes to the MCP server on your computer.
+3. The extension shows a card under the block and runs the call: at once, or when you press **Run** if you set that tool to *Ask*. The call goes to the MCP server on your computer.
 
    The block is read with `JSON.parse` exactly as Gemini wrote it: nothing in it is fixed or guessed. A block `JSON.parse` cannot read does not run; its error goes onto the card, into the console, and back to Gemini, which writes the call again.
 4. The extension types the results into the input box and sends them. On the page they collapse into a chip too. Gemini continues: it calls more tools or answers you.
@@ -90,7 +90,7 @@ Open [Gemini](https://gemini.google.com/app) and click the extension's icon: **O
 - In the chat, call the extension **Local Bridge**, and the working folder of local-mcp-bridge-server (0.9.2 and later) **the workspace**, in any language: the instructions tell the AI both names. For example: *"Read notes.txt in the workspace with Local Bridge."*
 - The button in the corner shows the state (*MCP · 4 tools*). Click it to see the servers, to turn the tools off for this chat, or to turn the extension off in this tab. Drag it elsewhere if it covers something; it keeps the place for the site.
 - The extension stays on in the tab when you reload the page. It goes off when you click the icon again, when the tab goes to another site, or when you close the tab. Other tabs are not touched.
-- Each call gets a card under it. Press **Run** to run it, **Always allow** to let that tool run without asking from now on (it becomes *Auto* in the options), or **Deny**.
+- Each call gets a card under it, with what was asked for, how it went and its output. A tool you set to *Ask* in the options waits there: press **Run** to run it, **Always allow** to let that tool run without asking from now on (it becomes *Auto* again), or **Deny**.
 - While a message is on its way, a line above the corner button says where it is: the page is writing the reply, the reply has calls, waiting for your **Run**, running, sending the results, done. A smaller line says what went along with your message (the tool instructions, the results). When no reply is found, the line says so, and what you can do.
 
 ![A call waiting for Run](store/images/screenshot-1-ask.png)
@@ -154,18 +154,18 @@ Your settings stay. The server updates the same way it was installed: `npx` take
 | The results of a call sit in the input box for a while | The page still writes (its stop button shows) and takes no message: the results go out by themselves when it stops. Pressing the stop button keeps them in the box. |
 | The AI thinks for minutes before it answers | Nothing to do. While the page shows that it writes (its stop button), the extension waits; it stops waiting for an answer only after ten minutes without any sign of it. |
 | Gemini says it cannot access your computer | Start a new chat: the instructions go with the first message of a chat. Check that the corner button is there and shows tools, and not *Off*. |
-| Gemini writes a call, but nothing happens | Look at the card under it: it may be waiting for **Run**. A call in a chat opened from the history never runs: only replies written while the page is open do. |
+| Gemini writes a call, but nothing happens | Look at the card under it: a tool set to *Ask* waits for **Run**. A call in a chat opened from the history never runs: only replies written while the page is open do. |
 | A call ends in an error, a reply waits forever, or a command does something other than in your terminal | Open DevTools (F12) on the chat page: every problem the extension runs into is an error in the console that starts with `[MCP Bridge]`. A failed call comes with the error and the arguments sent, a call it could not read with what Gemini wrote; a reply it stopped waiting for, text or results the page did not take, and a server it cannot reach are there too. The service worker's console (`chrome://extensions`, MCP Bridge, *service worker*) shows the problems with the servers, and local-mcp-bridge-server prints each request and its reply. The card shows the arguments as the tool gets them: a command copied from it runs the same in a terminal. |
 | The extension disappeared after Chrome restarted | Its folder was moved or deleted: unzip it again and **Load unpacked** again. |
 | The page is slow with the extension on | Turn on the **Performance log** in the options, use the page as usual for a few minutes, and copy the lines into an issue. They say how long the slow clicks, keys and frames took and how much of each was the extension's own work. |
 
 ## Safety
 
-Read this before you allow a tool to run by itself.
+Read this before you use it: tools run by themselves unless you say otherwise.
 
 - **Only where you turn it on.** The extension can see a page only after you click its icon in that tab (Chrome's *activeTab*). It has no access to any site by itself.
-- **Calls wait for you.** By default every call waits for your **Run**. *Always allow* (or *Auto* on the options page) lets one tool run without asking, in every tab where you turned the extension on. There is no switch that lets every tool run.
-- **Gemini's text is not trustworthy.** A web page, a document or an email that Gemini reads can carry instructions of its own ("prompt injection"). Keep tools that run commands or write files on **Ask** unless you watch closely.
+- **Calls run by themselves.** A tool runs as soon as Gemini asks for it, in every tab where you turned the extension on (until 0.11.0 every call waited for your **Run** first). On the options page, *Ask* makes one tool wait for your **Run** each time, and *Off* takes it away from Gemini.
+- **Gemini's text is not trustworthy.** A web page, a document or an email that Gemini reads can carry instructions of its own ("prompt injection"), and a call written on such instructions runs like any other. Set the tools that run commands or change files (`run_command`, `edit_file`, `write_file`) to **Ask** unless you watch closely, or start the server without them (`--no-shell`, `--no-files`).
 - **Your instruction files go to Google.** local-mcp-bridge-server gives `GEMINI.md` of your Gemini folder and of the working folder to the extension, which sends them with the instructions (see [Its own folder and instructions](#its-own-folder-and-instructions)). Keep in them only what you would paste into Gemini yourself, or start the server with `--no-instruction-files`.
 - **Old conversations never run calls.** A reply is handled only if this tab saw Gemini write it. Opening an old chat, reloading the page or switching chats runs nothing.
 - **Local only.** The extension may reach only `127.0.0.1` and `localhost`.
@@ -174,7 +174,7 @@ Read this before you allow a tool to run by itself.
 ## Options
 
 - **MCP servers:** any number of them, each with a URL and an optional token (sent as `Authorization: Bearer`). If two servers have a tool of the same name, the server's name goes in front of it.
-- **Tools:** *Ask*, *Auto* or *Off* for each tool. Gemini is not told about tools that are off.
+- **Tools:** *Auto* (as every tool starts: it runs by itself), *Ask* (it waits for your **Run**) or *Off* for each tool. Gemini is not told about tools that are off.
 - **Behavior:**
     - Send the results by itself, or leave them in the input box.
     - How many characters of output go into one message (20,000 by default).

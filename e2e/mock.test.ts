@@ -159,6 +159,20 @@ describe("with a mock Gemini", () => {
       assert.deepEqual(h.calls, []);
     }));
 
+  it("runs a tool that has no setting without asking", async () => {
+    // the settings as a new install has them (the harness sets the test server's tools to Ask)
+    await h.worker.evaluate(async () => {
+      const all = await chrome.storage.local.get("settings");
+      await chrome.storage.local.set({ settings: { ...(all.settings as object), policies: {} } });
+    });
+    await withMock([call("list_directory", { path: h.dir }), "Done."], async ({ page }) => {
+      await say(page, "list");
+      await waitSent(page, 2);
+      assert.match((await sent(page))[1], /#1 list_directory → ok/);
+      assert.deepEqual(h.calls, ["list_directory"]);
+    });
+  });
+
   it("remembers Always allow", () =>
     withMock([call("run_command", { command: "echo always" }), "Done."], async ({ page }) => {
       await say(page, "run it");

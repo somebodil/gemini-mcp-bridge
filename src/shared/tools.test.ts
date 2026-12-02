@@ -22,14 +22,14 @@ describe("exposeTools", () => {
     );
   });
 
-  it("asks by default, runs auto ones, hides off ones", () => {
-    const { visible, hidden } = exposeTools(servers, { run_command: "auto", search: "off" });
+  it("runs a tool by itself unless it is set to Ask, and hides off ones", () => {
+    const { visible, hidden } = exposeTools(servers, { run_command: "ask", search: "off" });
     assert.deepEqual(
       visible.map((t) => [t.name, t.policy]),
       [
-        ["local__read_file", "ask"],
-        ["run_command", "auto"],
-        ["other__read_file", "ask"],
+        ["local__read_file", "auto"],
+        ["run_command", "ask"],
+        ["other__read_file", "auto"],
       ],
     );
     assert.deepEqual(

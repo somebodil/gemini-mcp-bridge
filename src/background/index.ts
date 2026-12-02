@@ -2,7 +2,7 @@
 // bridge on and off per tab. The page script cannot reach 127.0.0.1 itself: the page's own rules apply to it.
 
 import type { BridgeState, CallReply, PerfServer, PortRequest, Request, ServerConfig, ServerState, Settings } from "../shared/config.ts";
-import { loadSettings, PERF_LINES_KEY, PERF_SERVER_KEY, updateSettings } from "../shared/config.ts";
+import { DEFAULT_POLICY, loadSettings, PERF_LINES_KEY, PERF_SERVER_KEY, updateSettings } from "../shared/config.ts";
 import { TEST_BUILD } from "../shared/dom.ts";
 import type { ToolInfo } from "../shared/protocol.ts";
 import { failed, problem, problemOnce } from "../shared/report.ts";
@@ -165,7 +165,7 @@ async function callTool(name: string, args: Record<string, unknown>, approved: b
   if (!tool) return reply(false, noSuchTool(name, exposed.visible.map((t) => t.name)));
   // the settings as they are now: they may have changed while the servers listed their tools (the tool set to Ask
   // or Off)
-  const policy = own((await loadSettings()).policies, name) ?? "ask";
+  const policy = own((await loadSettings()).policies, name) ?? DEFAULT_POLICY;
   if (policy === "off") return reply(false, noSuchTool(name, exposed.visible.filter((t) => t.name !== name).map((t) => t.name)));
   if (policy !== "auto" && !approved) return reply(false, "This tool needs the user's approval.", true);
   const c = conns.get(tool.serverId);

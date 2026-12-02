@@ -40,7 +40,7 @@ const BUSY_START_MS = 5000;
 const SEND_CONFIRM_MS = 10_000;
 
 export type Step = "input" | "send" | "busy" | "mine" | "reply" | "code" | "end";
-export const STEPS: readonly Step[] = ["input", "send", "busy", "mine", "reply", "code", "end"];
+const STEPS: readonly Step[] = ["input", "send", "busy", "mine", "reply", "code", "end"];
 export type Found = "ok" | "unsure" | "missing";
 
 export interface RoleResult {
