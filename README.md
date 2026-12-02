@@ -51,7 +51,7 @@ cd myproject && npx local-mcp-bridge-server
 The first start makes a config file with a random token and prints what the extension needs:
 
 ```
-local-mcp-bridge-server 0.11.0
+local-mcp-bridge-server 0.12.0
   URL:    http://127.0.0.1:7341/mcp
   Token:  3q2-...
   Config: /home/you/.config/local-mcp-bridge-server/config.json (new)
@@ -90,22 +90,16 @@ Open [Gemini](https://gemini.google.com/app) and click the extension's icon: **O
 - In the chat, call the extension **Local Bridge**, and the working folder of local-mcp-bridge-server (0.9.2 and later) **the workspace**, in any language: the instructions tell the AI both names. For example: *"Read notes.txt in the workspace with Local Bridge."*
 - The button in the corner shows the state (*MCP · 4 tools*). Click it to see the servers, to turn the tools off for this chat, or to turn the extension off in this tab. Drag it elsewhere if it covers something; it keeps the place for the site.
 - The extension stays on in the tab when you reload the page. It goes off when you click the icon again, when the tab goes to another site, or when you close the tab. Other tabs are not touched.
-- Each call gets a card under it. Press **Run** to run it, **Always allow here** to let that tool run without asking from now on on this site (the site joins the sites of the *Auto* tools, so the other *Auto* tools run there without asking too), or **Deny**.
+- Each call gets a card under it. Press **Run** to run it, **Always allow** to let that tool run without asking from now on (it becomes *Auto* in the options), or **Deny**.
 - While a message is on its way, a line above the corner button says where it is: the page is writing the reply, the reply has calls, waiting for your **Run**, running, sending the results, done. A smaller line says what went along with your message (the tool instructions, the results). When no reply is found, the line says so, and what you can do.
 
 ![A call waiting for Run](store/images/screenshot-1-ask.png)
 
 ### Its own folder and instructions
 
-The extension tells Gemini where its own folder on your computer is, the one its agent on the command line (Gemini CLI) uses, and where the project's own instructions and skills are: in the working folder, the folder local-mcp-bridge-server was started in (0.9.0 and later). Where the two differ, the project's come first. It does so on every chat page, gemini.google.com or another: the AI of a page is taken to be Gemini.
+With local-mcp-bridge-server (0.12.0 and later), Gemini is told where its own folder on your computer is (`~/.gemini`, the one Gemini CLI uses) and gets its instruction files from the first message: `GEMINI.md` of that folder and of the working folder, as they are now, with the files they import with `@`. The server reads them and says so in what it tells about itself, which the extension puts into the instructions as it is: see [Gemini's own folder and instruction files](https://github.com/somebodil/local-mcp-bridge-server#geminis-own-folder-and-instruction-files) there, also for how to leave them out. The extension does so on every chat page, gemini.google.com or another: the AI of a page is taken to be Gemini.
 
-| Folder | Instructions | Skills | The project's, in the working folder |
-|---|---|---|---|
-| `~/.gemini` | `~/.gemini/GEMINI.md` | `~/.gemini/skills` | `GEMINI.md`, `.gemini/skills` |
-
-The instructions of each new conversation carry one more line: *Your own folder on my computer is ~/.gemini: your standing instructions are in ~/.gemini/GEMINI.md, your skills in ~/.gemini/skills (a folder for each skill, whose SKILL.md says when and how to use it). In the working folder, GEMINI.md and .gemini/skills (where there are) are that project's own instructions and skills, and come first where they differ from yours.* The two instruction files themselves go along too, as they are when the message goes out: the extension reads them with the server's `read_file` before it sends (not when `read_file` is *Off*; also when it is *Ask*, since the extension and not the AI picks these two files). So the AI has them from the first message, without a call of its own. A file over 20,000 characters is only named, for the AI to read; a file that is not there is left out. When one changes, the next message carries it anew. The skills the AI reads with the tools when it needs them, like any other file: with your **Run**, or by itself if you set the tool to *Auto*.
-
-A conversation already going gets all this with your next message. Started again in another folder, the server names that one, and a message soon after tells the AI: the extension asks the server again once its list is half a minute old, or at once with **Refresh** under the corner button.
+A conversation already going gets all this with your next message. When a file changes, or the server is started again in another folder, a message soon after tells the AI: the extension asks the server again once its list is half a minute old, or at once with **Refresh** under the corner button.
 
 ### Other chat pages (Gemini Enterprise and others)
 
@@ -170,9 +164,9 @@ Your settings stay. The server updates the same way it was installed: `npx` take
 Read this before you allow a tool to run by itself.
 
 - **Only where you turn it on.** The extension can see a page only after you click its icon in that tab (Chrome's *activeTab*). It has no access to any site by itself.
-- **Calls wait for you.** By default every call waits for your **Run**. *Always allow here* (or *Auto* on the options page) lets one tool run without asking, only on the sites of the *Auto* tools: one list for all of them, Gemini at first, and each site where you pressed *Always allow here*. On every other site the tool still waits for your **Run**. There is no switch that lets every tool run.
+- **Calls wait for you.** By default every call waits for your **Run**. *Always allow* (or *Auto* on the options page) lets one tool run without asking, in every tab where you turned the extension on. There is no switch that lets every tool run.
 - **Gemini's text is not trustworthy.** A web page, a document or an email that Gemini reads can carry instructions of its own ("prompt injection"). Keep tools that run commands or write files on **Ask** unless you watch closely.
-- **Your instruction files go to Google.** The extension sends `GEMINI.md` of your Gemini folder and of the working folder with the instructions (see [Its own folder and instructions](#its-own-folder-and-instructions)). Keep in them only what you would paste into Gemini yourself, or set `read_file` to *Off*.
+- **Your instruction files go to Google.** local-mcp-bridge-server gives `GEMINI.md` of your Gemini folder and of the working folder to the extension, which sends them with the instructions (see [Its own folder and instructions](#its-own-folder-and-instructions)). Keep in them only what you would paste into Gemini yourself, or start the server with `--no-instruction-files`.
 - **Old conversations never run calls.** A reply is handled only if this tab saw Gemini write it. Opening an old chat, reloading the page or switching chats runs nothing.
 - **Local only.** The extension may reach only `127.0.0.1` and `localhost`.
 - **What Google sees.** The instructions, the tool list and every tool result become messages of your Gemini conversation. Google stores and uses them like everything else you type into Gemini. Do not let Gemini read files you would not paste into Gemini yourself.
@@ -181,8 +175,6 @@ Read this before you allow a tool to run by itself.
 
 - **MCP servers:** any number of them, each with a URL and an optional token (sent as `Authorization: Bearer`). If two servers have a tool of the same name, the server's name goes in front of it.
 - **Tools:** *Ask*, *Auto* or *Off* for each tool. Gemini is not told about tools that are off.
-    - Under the tools, while one is *Auto*: the sites where the *Auto* tools run without asking, one list for all of them, one regular expression per line. A pattern has to match the whole address of the site (scheme, host and port, no path), case aside: `https://gemini\.google\.com`, `https://(chat|www)\.example\.com`, `http://127\.0\.0\.1:\d+`. `gemini\.google\.com` alone matches nothing (no `https://`), and `.*` matches every site.
-    - **Check** says which lines are not regular expressions and why, which lines match any site, which have a plain `.` (it matches any character, so `https://gemini.google.com` matches `https://gemini-google.com` too: write `\.`), and which line matches the address in *Address to try the patterns on*. The list is saved when you leave the box, and only when every line is a regular expression. With no line, the *Auto* tools are asked about everywhere.
 - **Behavior:**
     - Send the results by itself, or leave them in the input box.
     - How many characters of output go into one message (20,000 by default).

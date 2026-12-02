@@ -96,7 +96,7 @@ describe("runSteps", () => {
     const run = r.run.bind(r);
     r.run = async (c, row, i, n) => {
       const o = await run(c, row, i, n);
-      // the user pressed "Always allow here" on the first one
+      // the user pressed "Always allow" on the first one
       readers.push("read");
       return o;
     };

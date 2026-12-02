@@ -5,7 +5,7 @@
 // would have happened.
 
 import assert from "node:assert/strict";
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, before, beforeEach, describe, it } from "node:test";
 import type { Page } from "playwright";
@@ -159,15 +159,14 @@ describe("with a mock Gemini", () => {
       assert.deepEqual(h.calls, []);
     }));
 
-  it("remembers Always allow, for this site", () =>
+  it("remembers Always allow", () =>
     withMock([call("run_command", { command: "echo always" }), "Done."], async ({ page }) => {
       await say(page, "run it");
-      await cardButton(page, "Always allow here");
+      await cardButton(page, "Always allow");
       await waitSent(page, 2);
       assert.match((await sent(page))[1], /exit code: 0\n--- stdout ---\nalways/);
       const s = await h.worker.evaluate(async () => (await chrome.storage.local.get("settings")).settings as Settings);
       assert.equal(s.policies.run_command, "auto");
-      assert.deepEqual(s.autoSites, ["https://gemini\\.google\\.com"], "Gemini was in the list already");
     }));
 
   it("runs auto tools without asking, several calls in order", async () => {
@@ -283,26 +282,38 @@ describe("with a mock Gemini", () => {
     });
   });
 
-  it("puts the instruction files of Gemini into the instructions, as they are now", async () => {
-    const own = join(h.dir, ".gemini");
-    mkdirSync(own, { recursive: true });
-    writeFileSync(join(own, "GEMINI.md"), "Always answer in Korean.\n");
-    h.server.instructionReads.length = 0;
+  it("puts what the server says about itself into the instructions, as it is now", async () => {
+    // local-mcp-bridge-server tells the AI its own folder and gives its instruction files this way
+    h.server.folders.note = "Your own folder on my computer is ~/.gemini.\n----- ~/.gemini/GEMINI.md -----\nAlways answer in Korean.\n----- end of ~/.gemini/GEMINI.md -----";
     try {
-      await withMock(["Hello."], async (m) => {
+      await withMock(["Hello.", "Again."], async (m) => {
+        // the extension keeps what a server said for half a minute: Refresh asks it anew
+        let asked = 0;
+        const refresh = async () => {
+          const button = m.page.locator("gmb-status button", { hasText: "Refresh" });
+          if (!(await button.isVisible())) await m.page.locator("gmb-status .pill").click();
+          await button.click();
+          await waitLog(m, /state listed anew/, ++asked);
+        };
+        await refresh();
         await say(m.page, "hi");
         await waitLog(m, /reply finished/);
         // the page keeps runs of spaces as no-break spaces
         const first = (await sent(m.page))[0].replace(/\u00a0/g, " ");
-        assert.match(first, /Your standing instructions, from ~\/\.gemini\/GEMINI\.md as it is now\. Follow them:\n {2}----- ~\/\.gemini\/GEMINI\.md -----\n {2}Always answer in Korean\.\n {2}----- end of ~\/\.gemini\/GEMINI\.md -----/);
-        // none in the working folder: nothing said of it
-        assert.doesNotMatch(first, /from GEMINI\.md in the working folder/);
-        assert.deepEqual(h.server.instructionReads, ["~/.gemini/GEMINI.md", "GEMINI.md"]);
-        // read by the extension, not called by the AI: no card, no call
+        assert.match(first, /About my computer and the tools:\n {2}A server for tests\.\n {2}Your own folder on my computer is ~\/\.gemini\.\n {2}----- ~\/\.gemini\/GEMINI\.md -----\n {2}Always answer in Korean\.\n/);
+        // nothing is read for it: no call, no card
         assert.deepEqual(h.calls, []);
+        // changed on the server: the next message says so
+        h.server.folders.note = "Your own folder on my computer is ~/.gemini.\n----- ~/.gemini/GEMINI.md -----\nAlways answer in French.\n----- end of ~/.gemini/GEMINI.md -----";
+        await refresh();
+        await say(m.page, "and now");
+        await waitLog(m, /reply finished/, 2);
+        const second = (await sent(m.page))[1].replace(/\u00a0/g, " ");
+        assert.ok(second.startsWith(MARK.toolsUpdate), second.slice(0, 80));
+        assert.match(second, /Always answer in French\./);
       });
     } finally {
-      rmSync(own, { recursive: true, force: true });
+      delete h.server.folders.note;
     }
   });
 
@@ -480,11 +491,7 @@ describe("approval cannot be skipped", () => {
       const off = await viaPort(true);
       assert.equal(off.ok, false);
       assert.match(off.text, /no tool named "run_command"/);
-      // Auto on Gemini only: this page (the extension's own) is another site
-      await h.setSettings({ policies: { run_command: "auto" }, autoSites: ["https://gemini\\.google\\.com"] });
-      const elsewhere = await viaPort(false);
-      assert.equal(elsewhere.needsApproval, true);
-      await h.setSettings({ policies: { run_command: "auto" }, autoSites: [`chrome-extension://${id}`] });
+      await h.setSettings({ policies: { run_command: "auto" } });
       assert.match((await viaPort(false)).text, /via-port/);
       h.calls.length = 0;
     } finally {
@@ -617,7 +624,7 @@ describe("rounds and sends", () => {
 });
 
 describe("gemini.google.com is not learned", () => {
-  it("offers no learning (the extension knows the page), and the instructions tell Gemini its own folder", () =>
+  it("offers no learning: the extension knows the page", () =>
     withMock(["Nothing more to say."], async (m) => {
       const { page } = m;
       await page.locator("gmb-status .pill").click();
@@ -628,7 +635,6 @@ describe("gemini.google.com is not learned", () => {
       await waitSent(page, 1);
       const [first] = await sent(page);
       assert.ok(first.startsWith(MARK.instructions), first.slice(0, 80));
-      assert.match(first, /Your own folder on my computer is ~\/\.gemini: your standing instructions are in ~\/\.gemini\/GEMINI\.md, your skills in ~\/\.gemini\/skills /);
       assert.ok(first.endsWith("What is in my folder?"));
       assert.deepEqual(m.errors, []);
     }));
@@ -662,89 +668,6 @@ describe("options page", () => {
     }
   });
 
-  it("the sites of the Auto tools: one list, Gemini's at first, checked line by line, saved only when every line is right", async () => {
-    const id = new URL(h.worker.url()).host;
-    const page = await h.context.newPage();
-    const stored = () => h.worker.evaluate(async () => ((await chrome.storage.local.get("settings")).settings as Settings).autoSites);
-    const policy = (tool: string) => page.getByRole("combobox", { name: tool, exact: true });
-    try {
-      await page.goto(`chrome-extension://${id}/options.html`);
-      await page.getByText("Connected · test-server · 4 tools").waitFor({ timeout: 10_000 });
-      const box = page.getByRole("textbox", { name: "Sites of the Auto tools" });
-      assert.equal(await box.count(), 0, "no box while no tool is Auto");
-      await policy("read_file").selectOption("auto");
-      assert.equal(await box.inputValue(), "https://gemini\\.google\\.com");
-      const check = page.getByRole("button", { name: "Check", exact: true });
-      const checks = page.locator(".checks");
-      await check.click();
-      await checks.getByText("The syntax is right (lines: 1).").waitFor();
-      await checks.getByText("https://gemini.google.com: matches line 1.").waitFor();
-
-      // a broken line: said with its number, and nothing is saved
-      await box.fill("https://gemini\\.google\\.com\n\nhttps://(chat");
-      await check.click();
-      await checks.getByText("Line 3: Unterminated group").waitFor();
-      await checks.getByText("Not saved: every line has to be right.").waitFor();
-      assert.deepEqual(await stored(), ["https://gemini\\.google\\.com"]);
-
-      // written without https://: it matches the host, not the address
-      const address = page.getByRole("textbox", { name: "Address to try the patterns on" });
-      await address.fill("chat.example.test/c/123");
-      await box.fill("chat\\.example\\.test");
-      await check.click();
-      await checks.getByText("https://chat.example.test: no line matches, so the Auto tools are asked about there.").waitFor();
-      await checks.getByText("Line 1 matches chat.example.test but not https://chat.example.test").waitFor();
-
-      // dots written as they are: they match any character
-      await box.fill("https://chat.example.test");
-      await check.click();
-      await checks.getByText("Line 1: a plain . matches any character").waitFor();
-
-      // right: saved when the box is left
-      await box.fill("https://gemini\\.google\\.com\nhttps://(chat|www)\\.example\\.test");
-      await box.press("Tab");
-      await checks.getByText("https://chat.example.test: matches line 2.").waitFor();
-      await page.waitForFunction(() => document.getElementById("saved")?.textContent === "Saved");
-      const two = ["https://gemini\\.google\\.com", "https://(chat|www)\\.example\\.test"];
-      assert.deepEqual(await stored(), two);
-
-      // another Auto tool has the same list, and one leaving Auto does not take it away
-      await policy("list_directory").selectOption("auto");
-      await policy("read_file").selectOption("ask");
-      await page.waitForFunction(() => document.getElementById("saved")?.textContent === "Saved");
-      assert.equal(await box.inputValue(), two.join("\n"));
-      assert.deepEqual(await stored(), two);
-
-      // what is typed and not saved stays when the tools are repainted (a tool allowed on a chat page meanwhile)
-      await box.fill(".*\nhttps://(");
-      await h.worker.evaluate(async () => {
-        const all = await chrome.storage.local.get("settings");
-        const s = all.settings as Settings;
-        s.policies.write_file = "auto";
-        await chrome.storage.local.set({ settings: s });
-      });
-      await page.waitForFunction(() => document.querySelector<HTMLSelectElement>('select[aria-label="write_file"]')?.value === "auto");
-      assert.equal(await box.inputValue(), ".*\nhttps://(");
-      await box.fill(".*");
-      await check.click();
-      await checks.getByText("Line 1 matches any site.").waitFor();
-
-      // no line: asked about everywhere
-      await box.fill("");
-      await box.press("Tab");
-      await checks.getByText("No site: the Auto tools are asked about everywhere.").waitFor();
-      await page.waitForFunction(() => document.getElementById("saved")?.textContent === "Saved");
-      assert.deepEqual(await stored(), []);
-
-      // no tool Auto: the box goes, the list stays
-      await policy("list_directory").selectOption("ask");
-      await policy("write_file").selectOption("ask");
-      await box.waitFor({ state: "detached" });
-      assert.deepEqual(await stored(), []);
-    } finally {
-      await page.close();
-    }
-  });
 });
 
 describe("on only in the tabs where the user turned it on", () => {

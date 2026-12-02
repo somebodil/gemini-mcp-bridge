@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { exposeTools, noSuchTool } from "./tools.ts";
+import type { Policy } from "./config.ts";
+import { alwaysAllow, exposeTools, noSuchTool, own } from "./tools.ts";
 
 const servers = [
   { id: "a", name: "local", tools: [{ name: "read_file" }, { name: "run_command" }] },
@@ -40,5 +41,25 @@ describe("exposeTools", () => {
   it("says which tools there are when one is missing", () => {
     assert.equal(noSuchTool("x", ["a", "b"]), 'There is no tool named "x". Available tools: a, b. Call one of these, with its name exactly as written here.');
     assert.equal(noSuchTool("x", []), 'There is no tool named "x", and no tool is available now: the MCP server may not be connected. Do not call again: tell the user.');
+  });
+});
+
+describe("Always allow", () => {
+  it("makes the tool Auto, and leaves one that was turned off meanwhile off", () => {
+    const policies: Record<string, Policy> = { a: "ask", off: "off" };
+    alwaysAllow(policies, "a");
+    alwaysAllow(policies, "new");
+    alwaysAllow(policies, "off");
+    assert.deepEqual(policies, { a: "auto", new: "auto", off: "off" });
+  });
+
+  it("takes a tool named like what every object inherits, and never the prototype", () => {
+    const policies: Record<string, Policy> = {};
+    assert.equal(own(policies, "toString"), undefined);
+    alwaysAllow(policies, "toString");
+    alwaysAllow(policies, "__proto__");
+    assert.equal(own(policies, "toString"), "auto");
+    assert.deepEqual(Object.keys(policies), ["toString"]);
+    assert.equal(Object.getPrototypeOf(policies), Object.prototype);
   });
 });

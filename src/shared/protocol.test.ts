@@ -6,8 +6,6 @@ import {
   buildToolsUpdate,
   describeTool,
   formatResults,
-  homeNote,
-  INSTRUCTION_PATHS,
   looksLikeCall,
   MARK,
   parseCalls,
@@ -15,7 +13,6 @@ import {
   summarizeResults,
   toolsHash,
   truncate,
-  withoutLineNumbers,
 } from "./protocol.ts";
 
 const readFile = {
@@ -74,29 +71,6 @@ describe("instructions", () => {
   it("hashes the tool list stably", () => {
     assert.equal(toolsHash([readFile]), toolsHash([readFile]));
     assert.notEqual(toolsHash([readFile]), toolsHash([readFile], ["note"]));
-  });
-  it("tells the AI its own folder, its instructions file and its skills, and the project's in the working folder", () => {
-    assert.equal(
-      homeNote(),
-      "Your own folder on my computer is ~/.gemini: your standing instructions are in ~/.gemini/GEMINI.md, your skills in ~/.gemini/skills " +
-        "(a folder for each skill, whose SKILL.md says when and how to use it). " +
-        "In the working folder, GEMINI.md and .gemini/skills (where there are) are that project's own instructions and skills, and come first where they differ from yours.",
-    );
-    // the instruction files as they are now, each between two lines that name it; one too long only named
-    const withFiles = homeNote({ own: "Answer in Korean.\n", project: "Run npm test before you say it works." });
-    assert.match(
-      withFiles,
-      /\nYour standing instructions, from ~\/\.gemini\/GEMINI\.md as it is now\. Follow them:\n----- ~\/\.gemini\/GEMINI\.md -----\nAnswer in Korean\.\n----- end of ~\/\.gemini\/GEMINI\.md -----\n/,
-    );
-    assert.match(withFiles, /\nThis project's instructions, from GEMINI\.md in the working folder as it is now; they come first where they differ from yours\. Follow them:\n----- GEMINI\.md in the working folder -----\nRun npm test before you say it works\.\n----- end of GEMINI\.md in the working folder -----$/);
-    assert.match(homeNote({ own: "x".repeat(20001) }), /\n~\/\.gemini\/GEMINI\.md has 20,001 characters, too many to show here: read it before you start\.$/);
-    assert.deepEqual(INSTRUCTION_PATHS, { own: "~/.gemini/GEMINI.md", project: "GEMINI.md" });
-    // read_file's numbers and the line saying which lines are not part of the file
-    assert.equal(withoutLineNumbers(" 9\tnine\n10\tten"), "nine\nten");
-    assert.equal(withoutLineNumbers("[lines 2-3 of 9]\n2\ttwo\n3\t"), "two\n");
-    assert.equal(withoutLineNumbers("plain text\nfrom another server"), "plain text\nfrom another server");
-    // it goes with the notes of the servers: under "About my computer and the tools"
-    assert.match(buildInstructions([readFile], ["Home folder: /Users/me.", homeNote()]), /About my computer and the tools:\n {2}Home folder: \/Users\/me\.\n {2}Your own folder on my computer is ~\/\.gemini/);
   });
 });
 

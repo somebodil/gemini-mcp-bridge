@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { after, before, beforeEach, describe, it } from "node:test";
 import type { Page } from "playwright";
 import type { Layout } from "../src/content/layout.ts";
-import { homeNote, MARK } from "../src/shared/protocol.ts";
+import { MARK } from "../src/shared/protocol.ts";
 import { startHarness, type Harness } from "./harness.ts";
 import { box, button, closeResults, learn, sendTest, startLearning } from "./learning.ts";
 
@@ -116,22 +116,6 @@ describe("learning a page", () => {
       assert.equal(await box(page).count(), 0);
       await page.locator("gmb-status .pill").click();
       await page.locator('gmb-status [data-site="learned"]').filter({ hasText: "Learned on this site" }).waitFor();
-    } finally {
-      await page.close();
-    }
-  });
-
-  it("tells the AI on a learned page its own folder, Gemini's, as on a page that is not learned", async () => {
-    const page = await open();
-    try {
-      await learn(page);
-      await closeResults(page);
-      await page.locator("chat-app textarea").fill("hello");
-      await page.locator("chat-app textarea").press("Enter");
-      await page.waitForFunction(() => (window as unknown as { __sent: string[] }).__sent.length === 2);
-      const first = (await page.evaluate(() => (window as unknown as { __sent: string[] }).__sent))[1];
-      assert.ok(first.startsWith(MARK.instructions), first.slice(0, 80));
-      assert.ok(first.includes(homeNote()), first);
     } finally {
       await page.close();
     }

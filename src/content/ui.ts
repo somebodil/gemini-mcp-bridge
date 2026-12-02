@@ -164,7 +164,7 @@ export class Row {
       };
       const onAbort = () => finish("deny");
       const run = h("button", { class: "primary", disabled: "" }, t("run"));
-      const always = h("button", { disabled: "", title: t("alwaysAllowTitle", { tool: this.tool, site: location.host }) }, t("alwaysAllow"));
+      const always = h("button", { disabled: "", title: t("alwaysAllowTitle", { tool: this.tool }) }, t("alwaysAllow"));
       const deny = h("button", { disabled: "" }, t("deny"));
       onTrustedClick(run, () => finish("run"));
       onTrustedClick(always, () => finish("always"));

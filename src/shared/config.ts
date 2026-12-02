@@ -1,7 +1,6 @@
 // Settings kept in chrome.storage.local, and the messages between the page and the service worker.
 
 import type { ToolInfo } from "./protocol.ts";
-import { GEMINI_SITE } from "./sites.ts";
 
 export type Policy = "ask" | "auto" | "off";
 
@@ -27,9 +26,6 @@ export interface Settings extends Behavior {
   servers: ServerConfig[];
   /** Per exposed tool name. A tool without an entry is asked about. */
   policies: Record<string, Policy>;
-  /** The sites where the "Auto" tools run without asking, one list for all of them (regular expressions of whole
-   * site addresses, sites.ts). */
-  autoSites: string[];
   callTimeoutSec: number;
   /** The performance log (content/perf.ts): off unless the user turns it on. */
   perfLog: boolean;
@@ -41,7 +37,6 @@ export const DEFAULT_SETTINGS: Settings = {
   enabled: true,
   servers: [{ id: "local", name: "local", url: DEFAULT_URL, token: "", enabled: true }],
   policies: {},
-  autoSites: [GEMINI_SITE],
   autoSend: true,
   maxResultChars: 20000,
   callTimeoutSec: 300,
@@ -85,18 +80,11 @@ export function normalizeSettings(got: Partial<Settings> | undefined): Settings 
           }))
       : DEFAULT_SETTINGS.servers,
     policies,
-    autoSites: siteList(s.autoSites),
     autoSend: s.autoSend !== false,
     maxResultChars: num(s.maxResultChars, DEFAULT_SETTINGS.maxResultChars, 1000, 200000),
     callTimeoutSec: num(s.callTimeoutSec, DEFAULT_SETTINGS.callTimeoutSec, 5, 3600),
     perfLog: s.perfLog === true,
   };
-}
-
-/** The sites of the "Auto" tools, without blanks or repeats; an emptied list stays empty, and what is not a list is Gemini alone. */
-function siteList(v: unknown): string[] {
-  if (!Array.isArray(v)) return [GEMINI_SITE];
-  return [...new Set(v.filter((x): x is string => typeof x === "string").map((x) => x.trim()).filter(Boolean))];
 }
 
 /** The extension asks only for 127.0.0.1 and localhost: these are the URLs it can reach. */
@@ -146,7 +134,7 @@ export interface BridgeState {
 export type Request =
   | { type: "getState"; refresh?: boolean }
   /** "Always allow" on a card: the tool runs without asking on the site of the page that sent this, from now on. */
-  | { type: "allowHere"; tool: string }
+  | { type: "alwaysAllow"; tool: string }
   | { type: "openOptions" }
   /** From the page script: turn the bridge off in its own tab. */
   | { type: "turnOff" }

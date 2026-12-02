@@ -119,52 +119,6 @@ export function buildToolsUpdate(tools: ToolInfo[], notes: string[] = []): strin
   ].join("\n");
 }
 
-/** Where Gemini keeps its own instructions and skills, as its agent on the command line does: its folder in the home folder, and the instructions file. */
-const HOME_DIR = ".gemini";
-const HOME_FILE = "GEMINI.md";
-
-/** The AI's instruction files as they are now: in its own folder, and in the working folder. undefined: none. */
-export interface InstructionFiles {
-  own?: string;
-  project?: string;
-}
-
-/** Where they are: in its own folder, and in the working folder (relative). */
-export const INSTRUCTION_PATHS = { own: `~/${HOME_DIR}/${HOME_FILE}`, project: HOME_FILE } as const;
-
-/** An instruction file longer than this is only named. */
-const FILE_CHARS = 20000;
-
-/**
- * The note that tells the AI where its instructions and skills are: its own in its folder in the home folder, the
- * project's in the working folder (the folder local-mcp-bridge-server was started in, which the server's notes
- * name), and the two instruction files themselves where they were read.
- */
-export function homeNote(files: InstructionFiles = {}): string {
-  const lines = [
-    `Your own folder on my computer is ~/${HOME_DIR}: your standing instructions are in ${INSTRUCTION_PATHS.own}, your skills in ~/${HOME_DIR}/skills ` +
-      "(a folder for each skill, whose SKILL.md says when and how to use it). " +
-      `In the working folder, ${HOME_FILE} and ${HOME_DIR}/skills (where there are) are that project's own instructions and skills, and come first where they differ from yours.`,
-  ];
-  const show = (name: string, text: string | undefined, intro: string) => {
-    if (text === undefined) return;
-    if (text.length > FILE_CHARS) {
-      lines.push(`${name} has ${text.length.toLocaleString("en-US")} characters, too many to show here: read it before you start.`);
-      return;
-    }
-    lines.push(`${intro} Follow them:`, `----- ${name} -----`, text.replace(/\s+$/, ""), `----- end of ${name} -----`);
-  };
-  show(INSTRUCTION_PATHS.own, files.own, `Your standing instructions, from ${INSTRUCTION_PATHS.own} as it is now.`);
-  show(`${HOME_FILE} in the working folder`, files.project, `This project's instructions, from ${HOME_FILE} in the working folder as it is now; they come first where they differ from yours.`);
-  return lines.join("\n");
-}
-
-/** The text of a file as read_file gives it: without the line numbers, nor the line saying which lines (local-mcp-bridge-server 0.10.0 and later). */
-export function withoutLineNumbers(text: string): string {
-  const lines = text.replace(/^\[lines \d+-\d+ of \d+\]\n/, "").split("\n");
-  return lines.every((l) => /^\s*\d+\t/.test(l)) ? lines.map((l) => l.replace(/^\s*\d+\t/, "")).join("\n") : text;
-}
-
 /** One exchange, request to answer, with a tool that exists: models follow a protocol they were shown. */
 function example(tools: ToolInfo[]): string[] {
   const t = tools.find((x) => x.name === "list_directory") ?? tools.find((x) => /list|read|get|search/i.test(x.name));

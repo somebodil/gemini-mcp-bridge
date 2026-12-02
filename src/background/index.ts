@@ -6,8 +6,7 @@ import { loadSettings, PERF_LINES_KEY, PERF_SERVER_KEY, updateSettings } from ".
 import { TEST_BUILD } from "../shared/dom.ts";
 import type { ToolInfo } from "../shared/protocol.ts";
 import { failed, problem, problemOnce } from "../shared/report.ts";
-import { allowSite, own, policiesOn } from "../shared/sites.ts";
-import { exposeTools, noSuchTool } from "../shared/tools.ts";
+import { alwaysAllow, exposeTools, noSuchTool, own } from "../shared/tools.ts";
 import { McpClient, McpError, resultToText } from "./mcp-client.ts";
 
 interface Conn {
@@ -104,27 +103,18 @@ function advice(e: unknown): string {
   return "";
 }
 
-/** The tools as they are on one site: there an "Auto" tool whose sites miss it is "ask". */
-function tools(settings: Settings, site: string) {
+/** The tools of the servers that answer, each with how it may run. */
+function tools(settings: Settings) {
   return exposeTools(
     live().map((c) => ({ id: c.config.id, name: c.config.name, tools: c.tools })),
-    policiesOn(settings, site),
+    settings.policies,
   );
 }
 
-/** The site of the page that sent a message, as Chrome tells it (not as the page says): "" when there is none. */
-function siteOf(sender: chrome.runtime.MessageSender | undefined): string {
-  try {
-    return sender?.origin ?? (sender?.url ? new URL(sender.url).origin : "");
-  } catch {
-    return "";
-  }
-}
-
-async function getState(refresh: boolean, site: string): Promise<BridgeState> {
+async function getState(refresh: boolean): Promise<BridgeState> {
   const settings = await loadSettings();
   await sync(settings, refresh);
-  const { visible, hidden } = tools(settings, site);
+  const { visible, hidden } = tools(settings);
   const ok = live();
   const notes: string[] = [];
   for (const c of ok) {
@@ -149,34 +139,33 @@ async function getState(refresh: boolean, site: string): Promise<BridgeState> {
 }
 
 /**
- * Runs one call. The policy is checked here, from the settings as they are now and the site Chrome says the page
- * is on, whatever the page believed: an "ask" tool (or an "Auto" one on another site) runs only with the user's
- * approval of this call, an "off" or unknown tool never.
+ * Runs one call. The policy is checked here, from the settings as they are now, whatever the page believed: an
+ * "ask" tool runs only with the user's approval of this call, an "off" or unknown tool never.
  */
-async function callTool(name: string, args: Record<string, unknown>, approved: boolean, site: string, signal: AbortSignal): Promise<CallReply> {
+async function callTool(name: string, args: Record<string, unknown>, approved: boolean, signal: AbortSignal): Promise<CallReply> {
   const started = Date.now();
   const reply = (ok: boolean, text: string, needsApproval = false, error?: unknown): CallReply => {
     const r: CallReply = { ok, text, durationMs: Date.now() - started, ...(needsApproval ? { needsApproval } : {}) };
     // the service worker's console (chrome://extensions, "service worker") shows why a call failed
     if (!ok && !needsApproval && !signal.aborted)
-      problem(`${name} failed (${r.durationMs} ms): ${text}`, { arguments: args, site, ...(error === undefined ? {} : { error }) });
+      problem(`${name} failed (${r.durationMs} ms): ${text}`, { arguments: args, ...(error === undefined ? {} : { error }) });
     return r;
   };
   const settings = await loadSettings();
   if (!settings.enabled) return reply(false, "MCP Bridge is turned off in the browser, so the call did not run. Do not call again: tell the user that the tools are off (the switch is in the extension's options).");
   await sync(settings, false);
-  let exposed = tools(settings, site);
+  let exposed = tools(settings);
   let tool = exposed.visible.find((t) => t.name === name);
   if (!tool && !exposed.hidden.some((t) => t.name === name) && live().some((c) => Date.now() - c.listedAt > RELIST_MIN_AGE_MS)) {
     // perhaps a server got the tool since the list was made
     await sync(settings, true);
-    exposed = tools(settings, site);
+    exposed = tools(settings);
     tool = exposed.visible.find((t) => t.name === name);
   }
   if (!tool) return reply(false, noSuchTool(name, exposed.visible.map((t) => t.name)));
-  // the settings as they are now: they may have changed while the servers listed their tools (a site taken out,
-  // the tool set to Ask or Off)
-  const policy = own(policiesOn(await loadSettings(), site), name) ?? "ask";
+  // the settings as they are now: they may have changed while the servers listed their tools (the tool set to Ask
+  // or Off)
+  const policy = own((await loadSettings()).policies, name) ?? "ask";
   if (policy === "off") return reply(false, noSuchTool(name, exposed.visible.filter((t) => t.name !== name).map((t) => t.name)));
   if (policy !== "auto" && !approved) return reply(false, "This tool needs the user's approval.", true);
   const c = conns.get(tool.serverId);
@@ -388,23 +377,23 @@ chrome.runtime.onMessage.addListener((msg: Request, sender, sendResponse) => {
     return false;
   }
   if (msg.type === "getState") {
-    getState(msg.refresh === true, siteOf(sender)).then(sendResponse, (e: unknown) => {
+    getState(msg.refresh === true).then(sendResponse, (e: unknown) => {
       problem("Could not list the tools.", e);
       sendResponse({ error: String(e) });
     });
     return true;
   }
-  if (msg.type === "allowHere") {
-    const site = siteOf(sender);
-    if (!/^https?:\/\//.test(site) || typeof msg.tool !== "string") {
-      problem(`"Always allow here" came from a page that is not a web site (${site || "none"}): not kept.`);
+  if (msg.type === "alwaysAllow") {
+    // from a card on a chat page, not from anywhere else
+    if (!sender.tab || typeof msg.tool !== "string") {
+      problem('"Always allow" did not come from a tab with the bridge on: not kept.');
       sendResponse(false);
       return false;
     }
-    updateSettings((s) => allowSite(s, msg.tool, site)).then(
+    updateSettings((s) => alwaysAllow(s.policies, msg.tool)).then(
       () => sendResponse(true),
       (e: unknown) => {
-        problem(`Could not keep "Always allow here" for ${msg.tool} on ${site}.`, e);
+        problem(`Could not keep "Always allow" for ${msg.tool}.`, e);
         sendResponse(false);
       },
     );
@@ -440,7 +429,7 @@ chrome.runtime.onConnect.addListener((port) => {
         problem(`The result of ${msg.tool} could not be passed to the page (it went away).`, e);
       }
     };
-    callTool(msg.tool, msg.arguments ?? {}, msg.approved === true, siteOf(port.sender), ctrl.signal).then(send, (e: unknown) => {
+    callTool(msg.tool, msg.arguments ?? {}, msg.approved === true, ctrl.signal).then(send, (e: unknown) => {
       problem(`${msg.tool} failed in the extension.`, e);
       send({ ok: false, text: `The extension failed: ${String(e)}`, durationMs: 0 });
     });

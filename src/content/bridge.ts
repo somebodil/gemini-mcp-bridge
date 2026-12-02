@@ -10,12 +10,8 @@ import {
   buildInstructions,
   buildToolsUpdate,
   formatResults,
-  homeNote,
-  INSTRUCTION_PATHS,
   RESULT_CHARS,
   toolsHash,
-  withoutLineNumbers,
-  type InstructionFiles,
   type Outcome,
   type ParsedCall,
 } from "../shared/protocol.ts";
@@ -37,8 +33,6 @@ type Flow =
   | { stage: "asking" | "running"; at: number; tool: string; i: number; n: number }
   | { stage: "sending" | "done" | "stopped"; at: number };
 
-/** How long the instruction files are waited for before a message goes without them. */
-const FILE_WAIT_MS = 3000;
 /** After the address changed, the conversation is looked at again this long: a page may draw the other one later. */
 const NAV_RECHECK_MS = 4000;
 /** An event of the extension's own elements (the status button, a card): not the page's. */
@@ -196,38 +190,6 @@ export function startBridge(page: Page): () => void {
     await Promise.race([refreshState(), new Promise((r) => setTimeout(r, maxWait))]);
   }
 
-  /** The instruction files read last, and when: read again once they are as old as the tool list may be. */
-  let files: { at: number; value: InstructionFiles } | null = null;
-
-  /**
-   * The AI's instruction files as they are now, read by the extension itself with a read_file of the servers (one
-   * turned off is not used): the AI gets them with the instructions, without a call of its own.
-   */
-  async function instructionFiles(): Promise<InstructionFiles> {
-    if (files && Date.now() - files.at <= STATE_MAX_AGE_MS) return files.value;
-    const reader = state?.tools.find((t) => t.original === "read_file");
-    const value: InstructionFiles = {};
-    if (reader) {
-      const read = async (path: string): Promise<string | undefined> => {
-        const ctrl = new AbortController();
-        const timer = setTimeout(() => ctrl.abort(), FILE_WAIT_MS);
-        try {
-          const r = await callTool(reader.name, { path }, true, ctrl.signal);
-          if (!r.ok) return undefined;
-          // local-mcp-bridge-server says so of an empty file
-          return / is empty\.$/.test(r.text) && !r.text.includes("\n") ? "" : withoutLineNumbers(r.text);
-        } finally {
-          clearTimeout(timer);
-        }
-      };
-      [value.own, value.project] = await Promise.all([read(INSTRUCTION_PATHS.own), read(INSTRUCTION_PATHS.project)]);
-      if (value.own === undefined) delete value.own;
-      if (value.project === undefined) delete value.project;
-    }
-    files = { at: Date.now(), value };
-    return value;
-  }
-
   /** One call to the service worker (port.ts); not from a script the extension left behind. */
   function callTool(tool: string, args: Record<string, unknown>, approved: boolean, signal: AbortSignal): Promise<CallReply> {
     if (!signal.aborted && !alive()) return Promise.resolve(notRun("The browser extension was reloaded, so the call did not run. Tell the user to reload this page; then call again."));
@@ -333,9 +295,9 @@ export function startBridge(page: Page): () => void {
         const parts: string[] = [];
         const cur = state;
         if (cur && cur.enabled && cur.tools.length) {
-          // the AI gets its own folder told, and its instruction files as they are now, with what the servers say
-          // about the computer
-          const notes = [...cur.notes, homeNote(await instructionFiles())];
+          // what the servers say about themselves goes along: the computer, and with local-mcp-bridge-server the AI's
+          // own folder and its instruction files as they are now
+          const notes = cur.notes;
           const hash = toolsHash(cur.tools, notes);
           const had = await givenHash();
           if (had !== hash) {
@@ -545,8 +507,8 @@ export function startBridge(page: Page): () => void {
       }
       if (decision === "always") {
         known.policy = "auto";
-        void send<boolean>({ type: "allowHere", tool: known.name }).then((ok) => {
-          if (ok === false) problem(`Could not keep "Always allow here" for ${known.name}: the settings were not saved.`);
+        void send<boolean>({ type: "alwaysAllow", tool: known.name }).then((ok) => {
+          if (ok === false) problem(`Could not keep "Always allow" for ${known.name}: the settings were not saved.`);
         });
       }
       approved = true;

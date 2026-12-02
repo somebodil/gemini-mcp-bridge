@@ -12,11 +12,8 @@ import { startTestServer, type TestServer } from "./test-server.ts";
 export const EXTENSION = resolve(import.meta.dirname, "..", "dist", "extension-test");
 export const TOKEN = "e2e-token-0123456789abcdef";
 
-/** Settings where these tools run without asking, on every site. */
-export const auto = (...tools: string[]): Partial<Settings> => ({
-  policies: Object.fromEntries(tools.map((t) => [t, "auto"])),
-  autoSites: [".*"],
-});
+/** Settings where these tools run without asking. */
+export const auto = (...tools: string[]): Partial<Settings> => ({ policies: Object.fromEntries(tools.map((t) => [t, "auto"])) });
 
 export interface Harness {
   context: BrowserContext;
@@ -38,11 +35,11 @@ export interface Harness {
   close(): Promise<void>;
 }
 
-export async function startHarness(opts: { headless?: boolean; locale?: string; serverName?: string; work?: string } = {}): Promise<Harness> {
+export async function startHarness(opts: { headless?: boolean; locale?: string; serverName?: string; work?: string; note?: string } = {}): Promise<Harness> {
   const dir = mkdtempSync(join(tmpdir(), "gmb-e2e-"));
   const work = opts.work === undefined ? undefined : join(dir, opts.work);
   if (work) mkdirSync(work, { recursive: true });
-  const server = await startTestServer({ token: TOKEN, name: opts.serverName, home: dir, work });
+  const server = await startTestServer({ token: TOKEN, name: opts.serverName, home: dir, work, note: opts.note });
   const url = server.url;
   const profile = mkdtempSync(join(tmpdir(), "gmb-profile-"));
   const context = await chromium.launchPersistentContext(profile, {

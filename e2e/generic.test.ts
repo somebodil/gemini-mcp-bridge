@@ -147,17 +147,15 @@ describe("generic mode", () => {
       { lingerMs: 16_000 },
     ));
 
-  it("an Auto tool of another site waits for Run here; Always allow here adds this site, and the next call runs", async () => {
-    // the sites as they start: Gemini's
-    await h.setSettings({ policies: { list_directory: "auto" } });
+  it("Always allow makes the tool Auto: the next call runs without asking", async () => {
     await withChat([call("list_directory", { path: h.dir }), call("list_directory", { path: h.dir }), "There is a-file.txt."], async (m) => {
       await say(m.page, "What is in my folder?");
-      await cardButton(m.page, "Always allow here");
+      await cardButton(m.page, "Always allow");
       await waitSent(m.page, 3);
       await waitLog(m, /answer without calls/);
       assert.deepEqual(h.calls, ["list_directory", "list_directory"]);
       const s = await h.worker.evaluate(async () => (await chrome.storage.local.get("settings")).settings as Settings);
-      assert.deepEqual(s.autoSites, ["https://gemini\\.google\\.com", "https://chat\\.example\\.test"]);
+      assert.equal(s.policies.list_directory, "auto");
     });
   });
 

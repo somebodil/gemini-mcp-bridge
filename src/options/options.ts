@@ -17,22 +17,16 @@ import {
   type Settings,
 } from "../shared/config.ts";
 import { h } from "../shared/dom.ts";
-import { t, type Key } from "../shared/i18n.ts";
+import { t } from "../shared/i18n.ts";
 import { LAYOUTS_KEY, loadLayouts, ROLES, storeLayout, type Role } from "../shared/layouts.ts";
 import { failed, problem } from "../shared/report.ts";
-import { allowedOn, GEMINI_SITE, originOf, own, readSites } from "../shared/sites.ts";
+import { own } from "../shared/tools.ts";
 
 let settings: Settings;
 let state: BridgeState | undefined;
 const app = document.getElementById("app") as HTMLElement;
 /** Repaints the status line of each server once the service worker answered. */
 const painters: (() => void)[] = [];
-/** What is typed in the box of sites and not saved yet, and what its last check said. They outlive a repaint of
- * the tools (a tool allowed on a chat page meanwhile). */
-let draft: string | undefined;
-let notes: { text: string; bad?: boolean }[] = [];
-const GEMINI = "https://gemini.google.com";
-let tryAddress = GEMINI;
 
 async function update(change: (s: Settings) => void): Promise<void> {
   const before = JSON.stringify(settings);
@@ -165,109 +159,10 @@ function renderTools(): void {
       if ((own(settings.policies, tool.name) ?? "ask") === v) o.selected = true;
       select.append(o);
     }
-    // the sites show while a tool is "Auto"
-    select.addEventListener("change", () => void update((s) => void (s.policies[tool.name] = select.value as Policy)).then(renderTools));
+    select.addEventListener("change", () => void update((s) => void (s.policies[tool.name] = select.value as Policy)));
     return h("tr", {}, h("td", { class: "mono" }, tool.name), h("td", {}, select), h("td", { class: "muted small" }, (tool.description ?? "").slice(0, 200)));
   });
-  const anyAuto = all.some((tool) => own(settings.policies, tool.name) === "auto");
-  // the box being typed in is drawn anew: the focus and the caret go to the new one
-  const was = document.activeElement;
-  const key = was instanceof HTMLElement && box.contains(was) ? was.dataset.key : undefined;
-  const caret = was instanceof HTMLTextAreaElement || was instanceof HTMLInputElement ? [was.selectionStart ?? 0, was.selectionEnd ?? 0] : [0, 0];
-  box.replaceChildren(h("table", {}, h("tbody", {}, ...rows)), ...(anyAuto ? sitesBox() : []));
-  const now = key ? box.querySelector<HTMLTextAreaElement | HTMLInputElement>(`[data-key="${CSS.escape(key)}"]`) : null;
-  if (now) {
-    now.focus();
-    now.setSelectionRange(caret[0], caret[1]);
-  }
-}
-
-const RE_ERRORS: Record<string, Key> = {
-  "Unterminated group": "reUnterminatedGroup",
-  "Unmatched ')'": "reUnmatchedParen",
-  "Nothing to repeat": "reNothingToRepeat",
-  "Unterminated character class": "reUnterminatedClass",
-  "\\ at end of pattern": "reTrailingBackslash",
-  "Range out of order in character class": "reRangeOrder",
-  "Invalid group": "reInvalidGroup",
-  "numbers out of order in {} quantifier": "reQuantifierOrder",
-  "Invalid capture group name": "reGroupName",
-};
-
-/** Why a pattern is not a regular expression, in the page's language, with Chrome's own words after them. */
-function reason(error: string): string {
-  const key = RE_ERRORS[error];
-  const said = key ? t(key) : error;
-  return said === error ? error : `${said} (${error})`;
-}
-
-/** What the lines of sites say: each line that is not a regular expression; else that the syntax is right, the
- * lines that match any site, and which line matches the address to try. `ok`: every line is a regular expression. */
-function checkSites(text: string): { ok: boolean; patterns: string[]; notes: { text: string; bad?: boolean }[] } {
-  const lines = readSites(text);
-  const bad = lines.filter((l) => l.error !== undefined);
-  if (bad.length) {
-    return { ok: false, patterns: [], notes: [...bad.map((l) => ({ text: t("optSitesBad", { n: l.line, error: reason(l.error ?? "") }), bad: true })), { text: t("optSitesNotSaved"), bad: true }] };
-  }
-  const notes: { text: string; bad?: boolean }[] = [{ text: lines.length ? t("optSitesOk", { n: lines.length }) : t("optSitesNone") }];
-  for (const l of lines) {
-    if (l.anySite) notes.push({ text: t("optSitesAny", { n: l.line }), bad: true });
-    if (l.looseDot) notes.push({ text: t("optSitesLooseDot", { n: l.line }), bad: true });
-  }
-  const site = originOf(tryAddress);
-  if (site && lines.length) {
-    const hit = lines.find((l) => allowedOn([l.pattern], site));
-    if (hit) notes.push({ text: t("optSitesMatch", { site, n: hit.line }) });
-    else {
-      notes.push({ text: t("optSitesNoMatch", { site }) });
-      // written without https://: it matches the host alone
-      const host = new URL(site).host;
-      const near = lines.find((l) => allowedOn([l.pattern], host));
-      if (near) notes.push({ text: t("optSitesNoScheme", { n: near.line, host, site }), bad: true });
-    }
-  }
-  return { ok: true, patterns: lines.map((l) => l.pattern), notes };
-}
-
-/** Under the tools while one is "Auto": their sites, one pattern per line, saved when the box is left if every line
- * is right; and an address to try the patterns on. */
-function sitesBox(): HTMLElement[] {
-  const box = h("textarea", { class: "sites", rows: "3", spellcheck: "false", "aria-label": t("optSites"), placeholder: GEMINI_SITE, "data-key": "sites" });
-  box.value = draft ?? settings.autoSites.join("\n");
-  const out = h("div", { class: "checks small", "aria-live": "polite" });
-  const show = () => out.replaceChildren(...notes.map((n) => h("div", { class: n.bad ? "err" : "ok" }, n.text)));
-  const check = () => {
-    const got = checkSites(box.value);
-    notes = got.notes;
-    show();
-    return got;
-  };
-  box.addEventListener("input", () => (draft = box.value));
-  // on leaving the box, not on "change": a box drawn anew with what was typed has no change pending
-  box.addEventListener("blur", () => {
-    const typed = draft;
-    if (typed === undefined) return;
-    const got = check();
-    if (!got.ok) return;
-    void update((s) => void (s.autoSites = got.patterns)).then(() => {
-      // typed on meanwhile: that is not saved yet
-      if (draft === typed) draft = undefined;
-      notes = [...got.notes, { text: t("optSitesSaved") }];
-      show();
-    });
-  });
-  const test = h("button", {}, t("optCheck"));
-  test.addEventListener("click", () => void check());
-  const address = h("input", { type: "text", class: "try", value: tryAddress, "aria-label": t("optTryAddress"), placeholder: GEMINI, spellcheck: "false", "data-key": "try" });
-  address.addEventListener("input", () => (tryAddress = address.value));
-  show();
-  return [
-    h("h3", {}, t("optSites")),
-    h("p", { class: "muted small" }, t("optSitesHelp")),
-    h("div", { class: "line" }, box, test),
-    h("label", { class: "line small" }, t("optTryAddress"), address),
-    out,
-  ];
+  box.replaceChildren(h("table", {}, h("tbody", {}, ...rows)));
 }
 
 /** The learned pages: each site with when it was learned, what of it was found, and Delete. */

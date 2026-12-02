@@ -230,13 +230,18 @@ describe("real Gemini as an unknown page, learned first", { skip: !live && "set 
   });
 });
 
-// The instructions tell Gemini its own folder and the project's in the working folder. It finds its skills in
-// both: folders made for the test in the test server's home (~ of its file tools) and working folder; and the
-// project's instructions in the working folder.
+// What local-mcp-bridge-server says of Gemini's own folder (its memory.ts), which the test server says here in its
+// place: with it, Gemini finds its skills in both folders made for the test, the test server's home (~ of its
+// file tools) and working folder, and the project's instructions in the working folder.
+const OWN_FOLDER =
+  "Your own folder on my computer is ~/.gemini: your standing instructions are in ~/.gemini/GEMINI.md, your skills in ~/.gemini/skills " +
+  "(a folder for each skill, whose SKILL.md says when and how to use it). " +
+  "In the working folder, GEMINI.md and .gemini/skills (where there are) are that project's own instructions and skills, and come first where they differ from yours.";
+
 describe("real Gemini: its own folder", { skip: !live && "set GMB_LIVE=1 to run against gemini.google.com" }, () => {
   let h: Harness;
   before(async () => {
-    h = await startHarness({ work: "proj" });
+    h = await startHarness({ work: "proj", note: OWN_FOLDER });
   });
   after(async () => {
     await h?.close();

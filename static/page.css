@@ -135,20 +135,6 @@ td {
   font-size: 12px;
   word-break: break-word;
 }
-textarea.sites {
-  flex: 1;
-  min-width: 16em;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 13px;
-  resize: vertical;
-}
-input.try {
-  flex: 1;
-  min-width: 14em;
-}
-.checks div {
-  word-break: break-word;
-}
 textarea.perf {
   box-sizing: border-box;
   width: 100%;

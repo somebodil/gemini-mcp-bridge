@@ -29,6 +29,8 @@ export interface Folders {
   home?: string;
   /** The working folder: relative paths and run_command start there, and the instructions name it, as local-mcp-bridge-server's do. */
   work?: string;
+  /** More for the instructions (what local-mcp-bridge-server says of the AI's own folder, say). */
+  note?: string;
 }
 
 async function run(name: string, a: Record<string, unknown>, { home, work }: Folders): Promise<CallToolResult> {
@@ -72,27 +74,19 @@ async function run(name: string, a: Record<string, unknown>, { home, work }: Fol
   }
 }
 
-/** The instruction files the extension reads by itself: kept apart from the calls of the AI. */
-const INSTRUCTIONS = /(^|\/)(GEMINI|CLAUDE|AGENTS)\.md$/;
-
 interface Kept {
   calls: string[];
-  instructionReads: string[];
   /** Calls running now, and the most that ran at once. */
   running: { now: number; most: number };
 }
 
 function mcp(rec: Kept, name: string, folders: Folders): Server {
-  const { work } = folders;
-  const instructions = work ? `A server for tests.\nWorking folder: ${work}. Relative paths in the tools start there; ~ is the home folder.` : "A server for tests.";
+  const { work, note } = folders;
+  const instructions = ["A server for tests.", ...(work ? [`Working folder: ${work}. Relative paths in the tools start there; ~ is the home folder.`] : []), ...(note ? [note] : [])].join("\n");
   const s = new Server({ name, version: "1.0.0" }, { capabilities: { tools: {} }, instructions });
   s.setRequestHandler(ListToolsRequestSchema, () => ({ tools: TOOLS }));
   s.setRequestHandler(CallToolRequestSchema, async (req) => {
     const args = req.params.arguments ?? {};
-    if (req.params.name === "read_file" && INSTRUCTIONS.test(String(args.path))) {
-      rec.instructionReads.push(String(args.path));
-      return run(req.params.name, args, folders);
-    }
     rec.calls.push(req.params.name);
     rec.running.now++;
     rec.running.most = Math.max(rec.running.most, rec.running.now);
@@ -107,10 +101,8 @@ function mcp(rec: Kept, name: string, folders: Folders): Server {
 
 export interface TestServer {
   url: string;
-  /** Names of the tools called, in order (the extension's own reads of instruction files apart). */
+  /** Names of the tools called, in order. */
   calls: string[];
-  /** The paths of the instruction files the extension read by itself, in order. */
-  instructionReads: string[];
   /** Calls running now, and the most that ran at once (set `most` to 0 to count again). */
   running: { now: number; most: number };
   /** JSON-RPC methods received (requests and notifications), and "DELETE" for a session ended. */
@@ -126,12 +118,12 @@ export interface TestServer {
 }
 
 /** `name`: the server's name in its answer to initialize (the extension sends the performance log only to
- * local-mcp-bridge-server, by either of its names). */
+ * local-mcp-bridge-server). */
 export async function startTestServer(opts: { token?: string; sessions?: boolean; name?: string } & Folders = {}): Promise<TestServer> {
-  const folders: Folders = { home: opts.home, work: opts.work };
+  const folders: Folders = { home: opts.home, work: opts.work, note: opts.note };
   const sessions = new Map<string, StreamableHTTPServerTransport>();
   const calls: string[] = [];
-  const rec: Kept = { calls, instructionReads: [], running: { now: 0, most: 0 } };
+  const rec: Kept = { calls, running: { now: 0, most: 0 } };
   const methods: string[] = [];
   const perf: string[] = [];
   const name = opts.name ?? "test-server";
@@ -172,7 +164,6 @@ export async function startTestServer(opts: { token?: string; sessions?: boolean
   return {
     url: `http://127.0.0.1:${(http.address() as AddressInfo).port}/mcp`,
     calls,
-    instructionReads: rec.instructionReads,
     running: rec.running,
     methods,
     perf,

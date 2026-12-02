@@ -33,3 +33,14 @@ export function noSuchTool(name: string, available: string[]): string {
   if (!available.length) return `There is no tool named "${name}", and no tool is available now: the MCP server may not be connected. Do not call again: tell the user.`;
   return `There is no tool named "${name}". Available tools: ${available.join(", ")}. Call one of these, with its name exactly as written here.`;
 }
+
+/** A value the record holds itself: a tool may be named "toString" or "constructor", which every object inherits. */
+export function own<T>(record: Record<string, T>, key: string): T | undefined {
+  return Object.hasOwn(record, key) ? record[key] : undefined;
+}
+
+/** "Always allow" pressed on a card: the tool is "Auto" from now on. An "Off" tool stays off: it was turned off after its card showed. */
+export function alwaysAllow(policies: Record<string, Policy>, tool: string): void {
+  if (own(policies, tool) === "off" || tool === "__proto__") return;
+  policies[tool] = "auto";
+}
