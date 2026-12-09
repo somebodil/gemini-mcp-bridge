@@ -23,7 +23,7 @@ Gemini on the web has no API for outside tools, so the extension works through t
 
 3. The extension shows a card under the block and runs the call: at once, or when you press **Run** if you set that tool to *Ask*. The call goes to the MCP server on your computer.
 
-   The block is read with `JSON.parse` exactly as Gemini wrote it: nothing in it is fixed or guessed. A block `JSON.parse` cannot read does not run; its error goes onto the card, into the console, and back to Gemini, which writes the call again.
+   The block is read with `JSON.parse` exactly as Gemini wrote it: nothing in it is fixed or guessed. A block `JSON.parse` cannot read does not run; its error goes onto the card, into the console, and back to Gemini, which writes the call again, with the place where `JSON.parse` stopped. Neither does a call whose arguments do not fit the input schema of the tool, as the server gives it (a path with a tab in it, from `\t` written for a backslash and a `t`): what does not fit goes back the same way.
 4. The extension types the results into the input box and sends them. On the page they collapse into a chip too. Gemini continues: it calls more tools or answers you.
 
 Gemini has no connection to the extension. All it knows of it is what the instructions say: that you have a helper on your side, a browser extension, which runs its requests. It follows them as it would follow any other instructions.

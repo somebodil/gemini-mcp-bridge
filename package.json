@@ -16,6 +16,7 @@
     "zip": "npm run build && node scripts/zip.mjs"
   },
   "devDependencies": {
+    "@cfworker/json-schema": "4.1.8",
     "@modelcontextprotocol/sdk": "1.32.2",
     "@types/chrome": "0.3.7",
     "@types/node": "26.6.6",

@@ -235,7 +235,7 @@ describe("with a mock Gemini", () => {
       await say(page, "look");
       await waitSent(page, 3);
       const [, first, second] = await sent(page);
-      assert.match(first, /#1 mcp_call → error\n```text\nJSON\.parse cannot read the call: Expected property name.*\nYou wrote: \{'mcp_call': /);
+      assert.match(first, /#1 mcp_call → error\n```text\nJSON\.parse cannot read the call: Expected property name.*\nYou wrote: \{<<JSON\.parse stopped here>>'mcp_call': /);
       assert.match(second, /#1 list_directory → ok/);
       assert.deepEqual(h.calls, ["list_directory"]);
       assert.equal(errors.length, 1, errors.join("\n"));
@@ -298,7 +298,7 @@ describe("with a mock Gemini", () => {
 
   it("puts what the server says about itself into the instructions, as it is now", async () => {
     // local-mcp-bridge-server tells the AI its own folder and gives its instruction files this way
-    h.server.folders.note = "Your own folder on my computer is ~/.gemini.\n----- ~/.gemini/GEMINI.md -----\nAlways answer in Korean.\n----- end of ~/.gemini/GEMINI.md -----";
+    h.server.folders.note = "Your own folder on my computer is ~/.gemini.\n~/.gemini/GEMINI.md:\n```markdown\nAlways answer in Korean.\n```";
     try {
       await withMock(["Hello.", "Again."], async (m) => {
         // the extension keeps what a server said for half a minute: Refresh asks it anew
@@ -314,11 +314,12 @@ describe("with a mock Gemini", () => {
         await waitLog(m, /reply finished/);
         // the page keeps runs of spaces as no-break spaces
         const first = (await sent(m.page))[0].replace(/\u00a0/g, " ");
-        assert.match(first, /About my computer and the tools:\n {2}A server for tests\.\n {2}Your own folder on my computer is ~\/\.gemini\.\n {2}----- ~\/\.gemini\/GEMINI\.md -----\n {2}Always answer in Korean\.\n/);
+        // in a fence longer than the file's own: the tool list stays outside both
+        assert.match(first, /About my computer and the tools, as the servers say it:\n````text\nA server for tests\.\nYour own folder on my computer is ~\/\.gemini\.\n~\/\.gemini\/GEMINI\.md:\n```markdown\nAlways answer in Korean\.\n```\n````\n\nTools you can request:/);
         // nothing is read for it: no call, no card
         assert.deepEqual(h.calls, []);
         // changed on the server: the next message says so
-        h.server.folders.note = "Your own folder on my computer is ~/.gemini.\n----- ~/.gemini/GEMINI.md -----\nAlways answer in French.\n----- end of ~/.gemini/GEMINI.md -----";
+        h.server.folders.note = "Your own folder on my computer is ~/.gemini.\n~/.gemini/GEMINI.md:\n```markdown\nAlways answer in French.\n```";
         await refresh();
         await say(m.page, "and now");
         await waitLog(m, /reply finished/, 2);

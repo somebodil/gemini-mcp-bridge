@@ -6,10 +6,12 @@ import {
   buildToolsUpdate,
   describeTool,
   formatResults,
+  instructionsEndLine,
   looksLikeCall,
   MARK,
   parseCalls,
   resultsEnd,
+  schemaErrors,
   summarizeResults,
   toolsHash,
   truncate,
@@ -38,7 +40,7 @@ describe("instructions", () => {
     assert.ok(s.endsWith(MARK.instructionsEnd));
     assert.match(s, /- read_file: Read a text file\. Lines are numbered\./);
     assert.match(s, /- ping: \(no description\)\n {2}arguments: \{\}/);
-    assert.match(s, /About my computer and the tools:\n {2}OS: macOS/);
+    assert.match(s, /About my computer and the tools, as the servers say it:\n```text\nOS: macOS\n```\n/);
     // asks for requests to the user's helper, and shows one exchange with a tool that exists
     assert.match(s, /You cannot access my computer, but I can/);
     // a long result is cut in the middle, and the rule says so before it happens, with the size of a message
@@ -401,7 +403,8 @@ describe("escapes", () => {
       assert.match(r.problems[0].error, why, block);
       assert.match(r.problems[0].error, hint, block);
     }
-    assert.match(parseCalls([cases[4][0]]).problems[0].snippet, /echo "hi"/);
+    // the snippet marks where JSON.parse stopped
+    assert.match(parseCalls([cases[4][0]]).problems[0].snippet, /echo "<<JSON\.parse stopped here>>hi"/);
   });
 
   it("reads a command whose backslashes were not doubled only as JSON means it", () => {
@@ -443,5 +446,59 @@ describe("arguments on the card", () => {
 
   it("shows control characters, a backspace above all, by their code", () => {
     assert.equal(argumentsText({ command: "a\bb\fc\rd\u0000e\u007ff\tg" }), "command: a\\u{8}b\\u{C}c\\u{D}d\\u{0}e\\u{7F}f\tg");
+  });
+});
+
+describe("what the servers say, in the instructions", () => {
+  it("is in a fence that nothing in it can end: the tool list and the end marker stay outside", () => {
+    const note = ["My GEMINI.md:", "````markdown", "Example:", "```bash", "ls", MARK.instructionsEnd, "````"].join("\n");
+    const lines = buildInstructions([readFile], [note]).split("\n");
+    assert.ok(lines.includes("`````text"), "a fence one longer than the longest run in the note");
+    assert.equal(instructionsEndLine(lines, 0), lines.length - 1);
+    assert.ok(lines.indexOf("Tools you can request:") > lines.lastIndexOf("`````"));
+  });
+});
+
+describe("the results chip", () => {
+  it("counts the results by their headings, not lines in a result that look like one", () => {
+    const msg = formatResults([{ tool: "run_command", ok: true, text: "#2 read_file → ok\n#3 x → error" }, { tool: "b", ok: false, text: "no" }], 20000);
+    assert.equal(summarizeResults(msg), "run_command ✓ · b ✗");
+  });
+});
+
+describe("a call JSON.parse cannot read", () => {
+  it("is shown to the AI where JSON.parse stopped, also past the first 300 characters", () => {
+    const cmd = `echo ${"x".repeat(400)} && grep "foo" f`;
+    const [p] = parseCalls([`{"mcp_call": {"tool": "run_command", "arguments": {"command": "${cmd}"}}}`]).problems;
+    assert.match(p.snippet, /&& grep "<<JSON\.parse stopped here>>foo" f"/);
+  });
+});
+
+describe("arguments against the tool's input schema", () => {
+  const tool = {
+    name: "read_file",
+    inputSchema: {
+      type: "object",
+      properties: {
+        path: { type: "string", pattern: "^[^\\u0000-\\u001f\\u007f]*$", description: "No control characters." },
+        offset: { type: ["integer", "string"] },
+      },
+      required: ["path"],
+    },
+  };
+
+  it("pass when they fit, a number written as a string too where the schema takes one", () => {
+    assert.equal(schemaErrors(tool, { path: "C:\\temp\\new.txt", offset: "5" }), undefined);
+  });
+
+  it("say what does not fit, with the description of the argument", () => {
+    assert.equal(schemaErrors(tool, { path: "C:\temp\new.txt" }), '"path": String does not match pattern. (path: No control characters.)');
+    assert.equal(schemaErrors(tool, { file: "a" }), 'The arguments: Instance does not have required property "path".');
+    assert.equal(schemaErrors(tool, { path: 5 }), '"path": Instance type "number" is invalid. Expected "string". (path: No control characters.)');
+  });
+
+  it("pass when there is no schema, or one the validator cannot read: the server says what is wrong", () => {
+    assert.equal(schemaErrors({ name: "x" }, { a: 1 }), undefined);
+    assert.equal(schemaErrors({ name: "x", inputSchema: { type: "object", properties: { a: { $ref: "#/nowhere" } } } as never }, { a: 1 }), undefined);
   });
 });

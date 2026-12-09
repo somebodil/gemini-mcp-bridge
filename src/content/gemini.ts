@@ -8,7 +8,7 @@
 // or switching chats therefore never runs the calls on the page.
 
 import { t } from "../shared/i18n.ts";
-import { looksLikeCall, MARK, parseCalls, resultsEnd, summarizeResults, TOOLS_HEADING } from "../shared/protocol.ts";
+import { instructionsEndLine, looksLikeCall, MARK, parseCalls, resultsEnd, summarizeResults, TOOLS_HEADING } from "../shared/protocol.ts";
 import { problem } from "../shared/report.ts";
 import { caretToStart, dbg, selectAllIn, sleep, type Finished, type Item, type Page, type Progress } from "./page.ts";
 import { Card, collapse } from "./ui.ts";
@@ -432,7 +432,7 @@ export class GeminiPage implements Page {
       }
       const start = texts.findIndex((x) => x.startsWith(MARK.instructions) || x.startsWith(MARK.toolsUpdate));
       if (start < 0) continue;
-      const end = texts.indexOf(MARK.instructionsEnd, start);
+      const end = instructionsEndLine(texts, start);
       const block = texts.slice(start, end < 0 ? undefined : end);
       const heading = block.findIndex((x) => x.startsWith(TOOLS_HEADING));
       const count = heading < 0 ? 0 : block.slice(heading + 1).filter((x) => /^- \S+: /.test(x)).length;

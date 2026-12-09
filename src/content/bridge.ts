@@ -11,6 +11,7 @@ import {
   buildToolsUpdate,
   formatResults,
   RESULT_CHARS,
+  schemaErrors,
   toolsHash,
   type Outcome,
   type ParsedCall,
@@ -497,6 +498,14 @@ export function startBridge(page: Page): () => void {
       return { tool: call.tool, ok: false, text };
     }
     const known = tool;
+    // the arguments against what the tool says it takes: a call that does not fit is not sent, as one JSON.parse cannot read
+    const unfit = schemaErrors(known, call.arguments);
+    if (unfit) {
+      const text = `Not run: the arguments do not fit what ${call.tool} takes.\n${unfit}`;
+      problem(`${call.tool}: ${text}`, { arguments: call.arguments });
+      row.set("error", { output: text });
+      return { tool: call.tool, ok: false, text };
+    }
     let approved = false;
     const ask = async (): Promise<Outcome | null> => {
       setFlow({ stage: "asking", at: Date.now(), tool: call.tool, i, n });

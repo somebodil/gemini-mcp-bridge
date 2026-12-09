@@ -5,6 +5,8 @@
 // {"mcp_call": {...}}, and the extension sends the results back as the next message. Everything here is pure
 // so that it can be tested without a browser.
 
+import { Validator, type Schema } from "@cfworker/json-schema";
+
 export const MARK = {
   instructions: "[MCP Bridge · tool instructions",
   instructionsEnd: "[End of MCP Bridge instructions]",
@@ -99,6 +101,8 @@ export function buildInstructions(tools: ToolInfo[], notes: string[] = [], maxCh
       `(its error comes back to you). ${HOW} So no string spans lines. Only straight double quotes, no comments, no trailing commas.`,
     `  For example, the command grep -E '\\bword\\b' "my file" is written "grep -E '\\\\bword\\\\b' \\"my file\\"".`,
     `  And the two lines print("hi") and x = 1 are one string: "print(\\"hi\\")\\nx = 1".`,
+    "  Each backslash in the value is doubled once, whatever it means there: the Windows path D:\\logs\\app.log is written \"D:\\\\logs\\\\app.log\", not \"D:\\\\\\\\logs\\\\\\\\app.log\".",
+    "  A text with escapes of its own (JSON, code) keeps them, each backslash doubled and each double quote escaped: the file text {\"re\": \"\\\\d+\", \"msg\": \"a\\nb\", \"q\": \"say \\\"x\\\"\"} is written \"{\\\"re\\\": \\\"\\\\\\\\d+\\\", \\\"msg\\\": \\\"a\\\\nb\\\", \\\"q\\\": \\\"say \\\\\\\"x\\\\\\\"\\\"}\".",
     "- An argument that holds a command line takes only the syntax of that shell, as typed in a terminal: never Python or the code of another language as commands. " +
       "To run such code, save it to a file first (with a here-document in the command line, or a tool that writes files), then run that file: both can go in one command.",
     "- If a request returns an error, fix the arguments and try again, or tell me what went wrong.",
@@ -138,9 +142,11 @@ function toolSection(tools: ToolInfo[], notes: string[]): string[] {
   const lines: string[] = [];
   const cleanNotes = notes.map((n) => n.trim()).filter(Boolean);
   if (cleanNotes.length) {
-    lines.push("About my computer and the tools:");
-    for (const n of cleanNotes) lines.push(...n.split("\n").map((l) => `  ${l}`));
-    lines.push("");
+    // in a fence longer than any run of backticks in them: nothing a server says (a GEMINI.md with a fence never
+    // closed, a line like the end marker) can end it, and take the tool list or the end marker with it
+    const text = cleanNotes.join("\n\n");
+    const fence = "`".repeat(Math.max(3, longestRun(text, "`") + 1));
+    lines.push("About my computer and the tools, as the servers say it:", `${fence}text`, text, fence, "");
   }
   lines.push(tools.length ? TOOLS_HEADING : `${TOOLS_HEADING} none right now.`);
   for (const t of tools) lines.push(...describeTool(t));
@@ -241,7 +247,9 @@ function readCalls(text: string, result: ParseResult, inBlock: boolean): void {
     try {
       value = JSON.parse(source) as Record<string, unknown>;
     } catch (e) {
-      result.problems.push({ snippet: shorten(source), error: `JSON.parse cannot read the call: ${errorText(e)}. ${HOW}` });
+      // the AI is shown where JSON.parse stopped (Chrome's message says "at position N"), not only the start of the call
+      const at = Number(/at position (\d+)/.exec(errorText(e))?.[1]);
+      result.problems.push({ snippet: Number.isInteger(at) ? around(source, at) : shorten(source), error: `JSON.parse cannot read the call: ${errorText(e)}. ${HOW}` });
       return;
     }
     const call = toCall(value[CALL_KEY]);
@@ -332,6 +340,39 @@ function shorten(s: string, n = 300): string {
   return t.length > n ? `${t.slice(0, n)}...` : t;
 }
 
+/** The text around `at`, with a mark there. */
+function around(s: string, at: number, n = 150): string {
+  const a = Math.max(0, at - n);
+  const b = Math.min(s.length, at + n);
+  return `${a > 0 ? "..." : ""}${s.slice(a, at)}<<JSON.parse stopped here>>${s.slice(at, b)}${b < s.length ? "..." : ""}`;
+}
+
+/**
+ * What in `args` does not fit the tool's input schema, as the validator says it, with the description of the
+ * argument it is about; undefined when they fit, and when the validator cannot read the schema (the server then says
+ * what is wrong). The schema says what the tool takes: a call that does not fit it is not sent.
+ */
+export function schemaErrors(tool: ToolInfo, args: Record<string, unknown>): string | undefined {
+  if (!tool.inputSchema) return undefined;
+  let result;
+  try {
+    result = new Validator(tool.inputSchema as Schema, "2020-12", false).validate(args);
+  } catch {
+    return undefined;
+  }
+  if (result.valid) return undefined;
+  const props = tool.inputSchema.properties ?? {};
+  const out = new Set<string>();
+  for (const e of result.errors) {
+    // the error of the whole object about a property: the property's own error says more
+    if (e.instanceLocation === "#" && e.keyword === "properties") continue;
+    const key = decodeURIComponent(e.instanceLocation.replace(/^#\/?/, "").split("/")[0]);
+    const about = key && props[key]?.description ? ` (${key}: ${props[key].description})` : "";
+    out.add(`${key ? `"${key}"` : "The arguments"}: ${e.error}${about}`);
+  }
+  return [...out].join("\n");
+}
+
 // ---------------------------------------------------------------------------------------------------------
 // Results
 
@@ -384,28 +425,54 @@ function longestRun(s: string, ch: string): number {
 }
 
 /**
- * Where a results block that starts at line `start` ends (the index after its last line). The user's own text
- * may follow it in the same message.
+ * The results of a results block that starts at line `start`, each as its heading says, and where the block ends
+ * (the index after its last line). A result's own lines are passed over by its fence: a line in them that looks
+ * like a heading is not one. The user's own text may follow the block in the same message.
  */
-export function resultsEnd(lines: string[], start: number): number {
+function resultBlocks(lines: string[], start: number): { items: { tool: string; ok: boolean }[]; end: number } {
+  const items: { tool: string; ok: boolean }[] = [];
   let i = start + 1;
   for (;;) {
     // past the end when a fence was never closed: the block takes the rest of the message
-    if (i >= lines.length) return lines.length;
-    if (!/^#\d+ \S+ → (ok|error)$/.test(lines[i].trim())) return i;
+    if (i >= lines.length) return { items, end: lines.length };
+    const head = /^#\d+ (\S+) → (ok|error)$/.exec(lines[i].trim());
+    if (!head) return { items, end: i };
+    items.push({ tool: head[1], ok: head[2] === "ok" });
     const fence = lines[i + 1]?.trim().match(/^(`{3,})text$/)?.[1];
-    if (!fence) return Math.min(lines.length, i + 1);
+    if (!fence) return { items, end: Math.min(lines.length, i + 1) };
     let j = i + 2;
     while (j < lines.length && lines[j].trim() !== fence) j++;
     i = j + 1;
   }
 }
 
+/** Where a results block that starts at line `start` ends (the index after its last line). */
+export function resultsEnd(lines: string[], start: number): number {
+  return resultBlocks(lines, start).end;
+}
+
 /** Short summary of a results message for the chip that replaces it on the page, e.g. "list_directory ✓ · read_file ✗". */
 export function summarizeResults(message: string): string {
-  const items: string[] = [];
-  for (const m of message.matchAll(/^#\d+ (\S+) → (ok|error)$/gm)) items.push(`${m[1]} ${m[2] === "ok" ? "✓" : "✗"}`);
-  return items.join(" · ");
+  return resultBlocks(message.split("\n"), 0)
+    .items.map((x) => `${x.tool} ${x.ok ? "✓" : "✗"}`)
+    .join(" · ");
+}
+
+/**
+ * The line of the end marker of instructions that start at line `start`, outside their code blocks (what the
+ * servers say is in one, and may hold a line like the marker); -1 when there is none.
+ */
+export function instructionsEndLine(lines: string[], start: number): number {
+  let fence = 0;
+  for (let i = start; i < lines.length; i++) {
+    const t = lines[i].trim();
+    const run = /^`{3,}/.exec(t)?.[0].length ?? 0;
+    if (fence) {
+      if (run >= fence && /^`+$/.test(t)) fence = 0;
+    } else if (run) fence = run;
+    else if (t === MARK.instructionsEnd) return i;
+  }
+  return -1;
 }
 
 /** A stable short hash of the tool list, to notice when it changed since the instructions were given. */
