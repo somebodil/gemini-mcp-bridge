@@ -33,7 +33,7 @@ Gemini on the web has no API for outside tools, so the extension works through t
    ```
    ````
 
-   The block is read with `JSON.parse` exactly as Gemini wrote it: nothing in it is fixed or guessed. A block `JSON.parse` cannot read does not run; its error goes onto the card, into the console, and back to Gemini, which writes the call again, with the place where `JSON.parse` stopped. Neither does a call whose arguments do not fit the input schema of the tool, as the server gives it (a path with a tab in it, from `\t` written for a backslash and a `t`): what does not fit goes back the same way.
+   The block is read with `JSON.parse` exactly as Gemini wrote it: nothing in it is fixed or guessed. A block `JSON.parse` cannot read does not run; its error goes onto the card, into the console, and back to Gemini, which writes the call again, with the place where `JSON.parse` stopped; a backslash before a character JSON does not take after it (`\$`, `\'`, `\x27`, the `\U` of `C:\Users`) is named there, with what to write in its place. Neither does a call whose arguments do not fit the input schema of the tool, as the server gives it (a path with a tab in it, from `\t` written for a backslash and a `t`): what does not fit goes back the same way.
 4. The extension types the results into the input box and sends them. On the page they collapse into a chip too. Gemini continues: it calls more tools or answers you.
 
 Each round (a reply with calls, then the results) takes a while: the instructions ask Gemini to finish a task in as few of them as it can, with every call it can already write in one reply, one command for several steps, and no question before it does what you asked.

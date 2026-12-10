@@ -117,7 +117,7 @@ export function buildInstructions(tools: ToolInfo[], notes: string[] = [], maxCh
     `  And the two lines print("hi") and x = 1 are one string: "print(\\"hi\\")\\nx = 1".`,
     "  Each backslash in the value is doubled once, whatever it means there: the Windows path D:\\logs\\app.log is written \"D:\\\\logs\\\\app.log\", not \"D:\\\\\\\\logs\\\\\\\\app.log\".",
     "  A text with escapes of its own (JSON, code) keeps them, each backslash doubled and each double quote escaped: the file text {\"re\": \"\\\\d+\", \"msg\": \"a\\nb\", \"q\": \"say \\\"x\\\"\"} is written \"{\\\"re\\\": \\\"\\\\\\\\d+\\\", \\\"msg\\\": \\\"a\\\\nb\\\", \\\"q\\\": \\\"say \\\\\\\"x\\\\\\\"\\\"}\".",
-    "  A single quote is written as it is: \\x27 and \\' are not JSON, and JSON.parse stops there.",
+    "  After a backslash, JSON takes only \" \\ / b f n r t u. Any other character is written as it is (a single quote, $), or after \\\\ when the text itself holds that backslash: \\x27, \\' and \\$ are not JSON, and JSON.parse stops there.",
     ...asItIs(tools),
     "- An argument that holds a command line takes only the syntax of that shell, as typed in a terminal: never Python or the code of another language as commands. " +
       "To run such code, save it to a file first (with a here-document in the command line, or a tool that writes files), then run that file: both can go in one command.",
@@ -307,8 +307,13 @@ function readCalls(text: string, result: ParseResult, inBlock: boolean): void {
       value = JSON.parse(source) as Record<string, unknown>;
     } catch (e) {
       // the AI is shown where JSON.parse stopped (Chrome's message says "at position N"), not only the start of the call
+      // and an escape that JSON does not take is named there, with what to write instead
       const at = Number(/at position (\d+)/.exec(errorText(e))?.[1]);
-      result.problems.push({ snippet: Number.isInteger(at) ? around(source, at) : shorten(source), error: `JSON.parse cannot read the call: ${errorText(e)}. ${HOW} ${OR_AS_IT_IS}` });
+      const known = Number.isInteger(at);
+      result.problems.push({
+        snippet: known ? around(source, at) : shorten(source),
+        error: `JSON.parse cannot read the call: ${errorText(e)}. ${known ? badEscape(source, at) : ""}${HOW} ${OR_AS_IT_IS}`,
+      });
       return;
     }
     const call = toCall(value[CALL_KEY]);
@@ -464,6 +469,41 @@ function around(s: string, at: number, n = 150): string {
   const a = Math.max(0, at - n);
   const b = Math.min(s.length, at + n);
   return `${a > 0 ? "..." : ""}${s.slice(a, at)}<<JSON.parse stopped here>>${s.slice(at, b)}${b < s.length ? "..." : ""}`;
+}
+
+/** What JSON takes after a backslash in a string: anything else there stops JSON.parse. */
+const JSON_ESCAPES = '"\\/bfnrtu';
+const TAKES = 'after a backslash, JSON takes only " \\ / b f n r t u';
+
+/** Whether the backslash at `i` begins an escape, not being one escaped by the backslash before it. */
+function beginsEscape(s: string, i: number): boolean {
+  let n = 0;
+  while (i - n >= 0 && s[i - n] === "\\") n++;
+  return n % 2 === 1;
+}
+
+/**
+ * The escape JSON.parse stopped at, named, with what to write instead (and a space after it), or "" when it stopped
+ * at something else. Chrome's "at position N" is the character after a backslash that JSON does not take, or in \u
+ * the first character that is not one of its four hex digits.
+ */
+function badEscape(s: string, at: number): string {
+  const c = s[at];
+  if (c !== undefined && s[at - 1] === "\\" && beginsEscape(s, at - 1) && !JSON_ESCAPES.includes(c)) {
+    const hex = /^x([0-9a-fA-F]{2})/.exec(s.slice(at));
+    if (hex) return `\\x${hex[1]} is not JSON: write ${JSON.stringify(String.fromCharCode(parseInt(hex[1], 16))).slice(1, -1)} in its place. `;
+    if (c === "\n" || c === "\r") return "A backslash at the end of a line (a command continued on the next one) is not JSON: join the lines. ";
+    if (c <= " ") {
+      const what = c === " " ? "a space" : c === "\t" ? "a tab" : `U+${c.charCodeAt(0).toString(16).toUpperCase().padStart(4, "0")}`;
+      return `A backslash before ${what} is not JSON: ${TAKES}. Write \\\\ there if the text itself holds that backslash, or leave it out if not. `;
+    }
+    return `\\${c} is not JSON: ${TAKES}. Write \\\\${c} if the text itself holds that backslash (\\d of a regex, C:\\Users of a path), or ${c} alone if not. `;
+  }
+  for (let u = at - 1; u >= Math.max(1, at - 4); u--) {
+    if (s[u] === "u" && s[u - 1] === "\\" && beginsEscape(s, u - 1) && /^[0-9a-fA-F]*$/.test(s.slice(u + 1, at)))
+      return "\\u is not followed by four hex digits (\\u00e9 is é). If the text itself holds a backslash before the u (C:\\users of a path), write it as \\\\u. ";
+  }
+  return "";
 }
 
 /**

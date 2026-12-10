@@ -257,6 +257,21 @@ describe("with a mock Gemini", () => {
     });
   });
 
+  it("names a backslash that JSON does not take in the error it answers with, and the call written again runs", async () => {
+    await h.setSettings(auto("list_directory"));
+    const dollar = `\`\`\`json\n{"mcp_call": {"tool": "list_directory", "arguments": {"path": "${h.dir}/\\$x"}}}\n\`\`\``;
+    await withMock([dollar, call("list_directory", { path: h.dir }), "Done."], async ({ page, errors }) => {
+      await say(page, "look");
+      await waitSent(page, 3);
+      const [, first, second] = await sent(page);
+      assert.match(first, /#1 mcp_call → error\n```text\nJSON\.parse cannot read the call: Bad escaped character.*\. \\\$ is not JSON: .* or \$ alone if not\. In a JSON string/);
+      assert.match(first, /\/\\<<JSON\.parse stopped here>>\$x"/);
+      assert.match(second, /#1 list_directory → ok/);
+      assert.deepEqual(h.calls, ["list_directory"]);
+      assert.equal(errors.length, 1, errors.join("\n"));
+    });
+  });
+
   it("tells Gemini about a tool that does not exist", () =>
     withMock([call("format_disk", {}), "OK."], async ({ page, errors }) => {
       await say(page, "x");

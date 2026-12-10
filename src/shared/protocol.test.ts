@@ -409,6 +409,30 @@ describe("escapes", () => {
     assert.match(parseCalls([cases[4][0]]).problems[0].snippet, /echo "<<JSON\.parse stopped here>>hi"/);
   });
 
+  it("names the escape JSON.parse stopped at, with what to write in its place, before how to write a JSON string", () => {
+    const error = (command: string) => parseCalls([naive(command)]).problems[0]?.error ?? "";
+    const takes = String.raw`after a backslash, JSON takes only " \ / b f n r t u.`;
+    const how = String.raw` In a JSON string, write each backslash as \\,`;
+    const cases: [string, string][] = [
+      [String.raw`awk -F: '\$1 >= 363'`, String.raw`. \$ is not JSON: ${takes} Write \\$ if the text itself holds that backslash (\d of a regex, C:\Users of a path), or $ alone if not.${how}`],
+      [String.raw`echo it\'s`, String.raw`. \' is not JSON: ${takes} Write \\' if the text itself holds that backslash (\d of a regex, C:\Users of a path), or ' alone if not.${how}`],
+      [String.raw`grep -E '\d+' f`, String.raw`. \d is not JSON: ${takes} Write \\d if`],
+      [String.raw`echo it\x27s`, String.raw`. \x27 is not JSON: write ' in its place.${how}`],
+      [String.raw`printf '\x22'`, String.raw`. \x22 is not JSON: write \" in its place.${how}`],
+      [String.raw`dir C:\users`, String.raw`. \u is not followed by four hex digits (\u00e9 is é). If the text itself holds a backslash before the u (C:\users of a path), write it as \\u.${how}`],
+      [String.raw`echo \u12`, String.raw`. \u is not followed by four hex digits`],
+      ["ls \\\n  -la", ". A backslash at the end of a line (a command continued on the next one) is not JSON: join the lines." + how],
+      [String.raw`cp my\ file b`, String.raw`. A backslash before a space is not JSON: ${takes} Write \\ there if the text itself holds that backslash, or leave it out if not.${how}`],
+    ];
+    for (const [command, hint] of cases) assert.ok(error(command).includes(hint), `${command}\n${error(command)}`);
+    // where JSON.parse stopped at something else, nothing is named: a tab after an escaped backslash, a double quote not escaped after one
+    for (const block of [naive("printf a\\\\\tb"), String.raw`{"mcp_call": {"tool": "run_command", "arguments": {"command": "echo \\"x"}}}`]) {
+      const e = parseCalls([block]).problems[0]?.error ?? "";
+      assert.match(e, /^JSON\.parse cannot read the call: /, block);
+      assert.doesNotMatch(e, /is not JSON|four hex digits/, block);
+    }
+  });
+
   it("reads a command whose backslashes were not doubled only as JSON means it", () => {
     // \t and \n are escapes of JSON: printf prints the same either way
     assert.equal(commandOf(naive(String.raw`printf 'a\tb\n'`)), "printf 'a\tb\n'");
@@ -567,7 +591,13 @@ describe("a text written as it is after the JSON", () => {
       assert.equal(Object.values(r.calls[0].arguments).at(-1), lines.slice(at + 3, end - 1).join("\n"));
       assert.match(r.calls[0].tool, tools.length > 1 ? /^run_command$/ : /^TOOL_NAME$/);
     }
-    assert.match(buildInstructions([readFile]), /\n {2}A single quote is written as it is: \\x27 and \\' are not JSON, and JSON\.parse stops there\.\n/);
+    assert.ok(
+      buildInstructions([readFile]).includes(
+        String.raw`
+  After a backslash, JSON takes only " \ / b f n r t u. Any other character is written as it is (a single quote, $), or after \\ when the text itself holds that backslash: \x27, \' and \$ are not JSON, and JSON.parse stops there.
+`,
+      ),
+    );
   });
 });
 
