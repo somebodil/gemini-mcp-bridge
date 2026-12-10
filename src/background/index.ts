@@ -104,7 +104,7 @@ const refusedToken = (e: unknown) => e instanceof McpError && e.kind === "http" 
 function advice(e: unknown): string {
   if (!(e instanceof McpError)) return "";
   if (refusedToken(e)) return " The call did not run. You cannot fix this: tell the user what the error says, and call again when they say it is fixed.";
-  if (e.kind === "network") return " The call did not run. You cannot fix this: tell the user that the local MCP server does not answer (it is started with: npx local-mcp-bridge-server), and call again when they say it runs.";
+  if (e.kind === "network") return " The call did not run. You cannot fix this: tell the user that the local MCP server does not answer (it is started with: npx local-mcp-bridge-server --home .gemini --instructions GEMINI.md), and call again when they say it runs.";
   if (e.kind === "timeout")
     return " The tool was told to stop. If the work takes this long, do it in smaller steps, or start it in the background and look at its output with another call; the user can also raise the call timeout in the extension's options.";
   return "";
@@ -178,7 +178,7 @@ async function callTool(name: string, args: Record<string, unknown>, approved: b
   if (policy === "off") return reply(false, noSuchTool(name, exposed.visible.filter((t) => t.name !== name).map((t) => t.name)));
   if (policy !== "auto" && !approved) return reply(false, "This tool needs the user's approval.", true);
   const c = conns.get(tool.serverId);
-  if (!c) return reply(false, `The MCP server that has ${name} is not connected now, so the call did not run. Tell the user (the local server is started with: npx local-mcp-bridge-server), and call again when they say it runs.`);
+  if (!c) return reply(false, `The MCP server that has ${name} is not connected now, so the call did not run. Tell the user (the local server is started with: npx local-mcp-bridge-server --home .gemini --instructions GEMINI.md), and call again when they say it runs.`);
   // the page may have gone while the lists were fetched
   if (signal.aborted) return reply(false, "Cancelled.");
   try {

@@ -28,7 +28,7 @@ HOW IT WORKS
 • Gemini answers with a tool call. A card under it shows the tool and its arguments.
 • Press Run, and the call goes to the MCP server on your computer. The result is sent back to Gemini, which continues.
 • A line by the extension's button says where each message is: being written, waiting for your Run, running, sending the results, done.
-• The instructions tell Gemini its own folder on your computer (~/.gemini), and the project's instructions and skills in the server's working folder. A chat page other than gemini.google.com is learned from one test message you send there, and a part it got wrong you can pick yourself.
+• The instructions tell Gemini its own folder on your computer (~/.gemini), its instruction files and the names and descriptions of its skills, and the project's in the server's working folder. A chat page other than gemini.google.com is learned from one test message you send there, and a part it got wrong you can pick yourself.
 
 YOU STAY IN CONTROL
 • Tools run by themselves; a tool you set to Ask waits for your Run each time, and one you set to Off is not offered.
@@ -36,7 +36,7 @@ YOU STAY IN CONTROL
 • The extension reaches only 127.0.0.1 and localhost.
 
 WHAT YOU NEED
-The matching local server, local-mcp-bridge-server (free, open source, Node.js): run "npx local-mcp-bridge-server" and enter the address and token it prints in the extension's options. It offers shell and file tools and passes through any MCP servers you list (Playwright, databases, and more). Any other MCP server that speaks Streamable HTTP on localhost works too.
+The matching local server, local-mcp-bridge-server (free, open source, Node.js): run "npx local-mcp-bridge-server --home .gemini --instructions GEMINI.md" and enter the address and token it prints in the extension's options. It offers shell and file tools and passes through any MCP servers you list (Playwright, databases, and more). Any other MCP server that speaks Streamable HTTP on localhost works too.
 
 PRIVACY
 The extension sends nothing to its developer or anyone else. Tool results become part of your Gemini conversation, which Google handles under its own terms.
@@ -58,7 +58,7 @@ Gemini MCP Bridge는 웹의 Gemini(gemini.google.com, Gemini Enterprise, 다른 
 • Gemini가 도구 호출로 답하면, 그 아래 카드에 도구와 인자가 보입니다.
 • 실행을 누르면 호출이 내 컴퓨터의 MCP 서버로 가고, 결과가 Gemini에게 돌아가 대화가 이어집니다.
 • 확장 버튼 옆의 한 줄이 메시지마다 어디쯤인지 알려 줍니다: 답을 쓰는 중, 실행을 기다리는 중, 실행 중, 결과를 보내는 중, 끝.
-• 지침이 Gemini에게 내 컴퓨터의 자기 폴더(~/.gemini)와 서버 작업 폴더에 있는 프로젝트의 지침·스킬을 알려 줍니다. gemini.google.com이 아닌 채팅 페이지는 내가 보내는 시험 메시지 하나로 학습하고, 잘못 배운 부분은 직접 골라 줄 수 있습니다.
+• 지침이 Gemini에게 내 컴퓨터의 자기 폴더(~/.gemini)와 그 지침 파일, 스킬마다의 이름과 설명, 그리고 서버 작업 폴더에 있는 프로젝트의 것을 알려 줍니다. gemini.google.com이 아닌 채팅 페이지는 내가 보내는 시험 메시지 하나로 학습하고, 잘못 배운 부분은 직접 골라 줄 수 있습니다.
 
 내가 정합니다
 • 도구는 스스로 실행됩니다. 묻기로 둔 도구는 매번 실행을 누를 때까지 기다리고, 끄기로 둔 도구는 Gemini에게 알리지 않습니다.
@@ -66,7 +66,7 @@ Gemini MCP Bridge는 웹의 Gemini(gemini.google.com, Gemini Enterprise, 다른 
 • 확장은 127.0.0.1과 localhost에만 연결합니다.
 
 필요한 것
-짝이 되는 로컬 서버 local-mcp-bridge-server (무료, 오픈 소스, Node.js): "npx local-mcp-bridge-server"를 실행하고, 보여 주는 주소와 토큰을 확장 설정에 넣으세요. 셸과 파일 도구가 있고, 적어 둔 MCP 서버(Playwright, 데이터베이스 등)를 그대로 연결합니다. localhost에서 Streamable HTTP로 도는 다른 MCP 서버도 됩니다.
+짝이 되는 로컬 서버 local-mcp-bridge-server (무료, 오픈 소스, Node.js): "npx local-mcp-bridge-server --home .gemini --instructions GEMINI.md"를 실행하고, 보여 주는 주소와 토큰을 확장 설정에 넣으세요. 셸과 파일 도구가 있고, 적어 둔 MCP 서버(Playwright, 데이터베이스 등)를 그대로 연결합니다. localhost에서 Streamable HTTP로 도는 다른 MCP 서버도 됩니다.
 
 개인정보
 확장은 개발자나 다른 누구에게도 아무것도 보내지 않습니다. 도구 결과는 Gemini 대화의 일부가 되고, Google이 자기 약관에 따라 다룹니다.

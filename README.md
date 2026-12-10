@@ -6,7 +6,7 @@ It works only in the tabs where you turn it on: click its icon in Chrome's toolb
 
 This is the Chrome extension. It works with a local MCP server, because an extension cannot touch your computer by itself:
 
-- **[local-mcp-bridge-server](https://github.com/somebodil/local-mcp-bridge-server)**, the matching server: shell and file tools, plus any MCP servers you list. Start it with `npx local-mcp-bridge-server`.
+- **[local-mcp-bridge-server](https://github.com/somebodil/local-mcp-bridge-server)**, the matching server: shell and file tools, plus any MCP servers you list. Start it with `npx local-mcp-bridge-server --home .gemini --instructions GEMINI.md`.
 - **Any other MCP server** on `127.0.0.1` or `localhost` that speaks Streamable HTTP.
 
 ## How it works
@@ -57,8 +57,10 @@ No `node`, or a version under 20: install the LTS version from [nodejs.org](http
 Then start the server in the folder you work in, its working folder: commands start there, and relative paths.
 
 ```bash
-cd myproject && npx local-mcp-bridge-server
+cd myproject && npx local-mcp-bridge-server --home .gemini --instructions GEMINI.md
 ```
+
+`--home` and `--instructions` name Gemini's own folder in your home folder (`~/.gemini`, the one Gemini CLI uses) and its instruction file (see [Its own folder and instructions](#its-own-folder-and-instructions)). The server does not start without them: it prints how to start it and stops.
 
 The first start makes a config file with a random token and prints what the extension needs:
 
@@ -70,6 +72,7 @@ local-mcp-bridge-server 0.13.0
   Folder: /home/you/myproject (the working folder: commands start here, and relative paths)
   Files:  their names go to the AI at the start of each conversation (--no-file-list: not)
   Tools:  run_command, read_file, edit_file, list_directory
+  Home:   /home/you/.gemini (the AI's own folder: --home; its instruction file: GEMINI.md)
 ```
 
 Leave this window open while you use Gemini: the server runs as long as the window does, and every call shows up there.
@@ -110,7 +113,9 @@ Open [Gemini](https://gemini.google.com/app) and click the extension's icon: **O
 
 ### Its own folder and instructions
 
-With local-mcp-bridge-server (0.12.0 and later), Gemini is told where its own folder on your computer is (`~/.gemini`, the one Gemini CLI uses) and gets its instruction files from the first message: `GEMINI.md` of that folder and of the working folder, as they are now, with the files they import with `@`. The server reads them and says so in what it tells about itself, which the extension puts into the instructions as it is: see [Gemini's own folder and instruction files](https://github.com/somebodil/local-mcp-bridge-server#geminis-own-folder-and-instruction-files) there, also for how to leave them out. The extension does so on every chat page, gemini.google.com or another: the AI of a page is taken to be Gemini.
+With local-mcp-bridge-server (0.12.0 and later), Gemini is told where its own folder on your computer is (`~/.gemini`, the one Gemini CLI uses) and gets its instruction files from the first message: `GEMINI.md` of that folder and of the working folder, as they are now, with the files they import with `@`. The server reads them and says so in what it tells about itself, which the extension puts into the instructions as it is: see [The AI's own folder, instructions and skills](https://github.com/somebodil/local-mcp-bridge-server#the-ais-own-folder-instructions-and-skills) there, also for how to leave them out. The extension does so on every chat page, gemini.google.com or another: the AI of a page is taken to be Gemini.
+
+With 0.14.0 and later, the folder and the name of the file are the ones the server is started with, `--home .gemini --instructions GEMINI.md` for Gemini: it does not start without them. Gemini also gets the name and the description of each of its skills (`skills/<name>/SKILL.md` in that folder and in the working folder), and reads the whole `SKILL.md` of the one that fits when it needs it.
 
 With 0.13.0 and later, the server also names the files and folders of the working folder (at most 150, four levels deep), so that Gemini reads the ones it needs at once instead of listing folders first. The names are those of when the conversation started: a file made or deleted later is no reason for the extension to send anything (the tools did not change), and Gemini lists the folder when it needs to know.
 
@@ -181,7 +186,7 @@ Read this before you use it: tools run by themselves unless you say otherwise.
 - **Only where you turn it on.** The extension can see a page only after you click its icon in that tab (Chrome's *activeTab*). It has no access to any site by itself.
 - **Calls run by themselves.** A tool runs as soon as Gemini asks for it, in every tab where you turned the extension on (until 0.11.0 every call waited for your **Run** first). On the options page, *Ask* makes one tool wait for your **Run** each time, and *Off* takes it away from Gemini.
 - **Gemini's text is not trustworthy.** A web page, a document or an email that Gemini reads can carry instructions of its own ("prompt injection"), and a call written on such instructions runs like any other. Set the tools that run commands or change files (`run_command`, `edit_file`, `write_file`) to **Ask** unless you watch closely, or start the server without them (`--no-shell`, `--no-files`).
-- **Your instruction files go to Google.** local-mcp-bridge-server gives `GEMINI.md` of your Gemini folder and of the working folder to the extension, which sends them with the instructions (see [Its own folder and instructions](#its-own-folder-and-instructions)). Keep in them only what you would paste into Gemini yourself, or start the server with `--no-instruction-files`.
+- **Your instruction files go to Google.** local-mcp-bridge-server gives `GEMINI.md` of your Gemini folder and of the working folder, and the names and descriptions of your skills, to the extension, which sends them with the instructions (see [Its own folder and instructions](#its-own-folder-and-instructions)). Keep in them only what you would paste into Gemini yourself, or start the server with `--no-instruction-files`.
 - **Old conversations never run calls.** A reply is handled only if this tab saw Gemini write it. Opening an old chat, reloading the page or switching chats runs nothing.
 - **Local only.** The extension may reach only `127.0.0.1` and `localhost`.
 - **What Google sees.** The instructions, the tool list and every tool result become messages of your Gemini conversation. Google stores and uses them like everything else you type into Gemini. Do not let Gemini read files you would not paste into Gemini yourself.
