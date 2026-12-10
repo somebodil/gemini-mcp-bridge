@@ -33,6 +33,8 @@ Gemini on the web has no API for outside tools, so the extension works through t
    ```
    ````
 
+   A text with a line of ```` ``` ```` in it (a code block of a markdown file) would end a block opened with three backticks there, and the rest of the text, `END` too, would fall out of it. Gemini is told to open such a block with four backticks (```` ````json ````) and end it with four, which the page takes as one block; when it does not, the error that goes back to it says so.
+
    The block is read with `JSON.parse` exactly as Gemini wrote it: nothing in it is fixed or guessed. A block `JSON.parse` cannot read does not run; its error goes onto the card, into the console, and back to Gemini, which writes the call again, with the place where `JSON.parse` stopped; a backslash before a character JSON does not take after it (`\$`, `\'`, `\x27`, the `\U` of `C:\Users`) is named there, with what to write in its place. Neither does a call whose arguments do not fit the input schema of the tool, as the server gives it (a path with a tab in it, from `\t` written for a backslash and a `t`): what does not fit goes back the same way.
 4. The extension types the results into the input box and sends them. On the page they collapse into a chip too. Gemini continues: it calls more tools or answers you.
 

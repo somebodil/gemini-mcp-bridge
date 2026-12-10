@@ -40,6 +40,14 @@ const CALL_AS_KEY = /["'\u2018\u2019\u201c\u201d]mcp_call["'\u2018\u2019\u201c\u
 const HOW = "In a JSON string, write each backslash as \\\\, each double quote as \\\", each line break as \\n and each tab as \\t.";
 /** The way around it, at the end of each error about JSON: a text with nothing escaped, after the JSON. */
 const OR_AS_IT_IS = 'Or leave a long text out of the JSON: "<<END" as its value, then its lines as they are after the JSON in the same block, then a line END.';
+/**
+ * A text written as it is that holds a line of ``` (a code block of a markdown file): the page's markdown ends a
+ * block opened with ``` there, the rest of the text falls out of the block, and the call has no end line. Gemini's
+ * page takes a longer fence as markdown does: the block then holds the text whole.
+ */
+const LONGER_FENCE =
+  "open the request block with four backticks (````json) and end it with a line of four (````), so that the block holds the whole text; " +
+  "a text with a line of four or more backticks needs one more than its longest. Do not escape the backticks: \\` is not JSON.";
 
 /**
  * "<<WORD" as the whole value of an argument: its text is written as it is after the call's JSON, in the same code
@@ -173,7 +181,7 @@ function asItIs(tools: ToolInfo[]): string[] {
       'its value in the JSON is "<<END" (or another word), and its lines follow the JSON in the same code block, as they are, up to a line that is only that word. ' +
       "Nothing in them is escaped: the tool gets what you write, without the line break before the end word. " +
       "Several such arguments: their texts one after the other, each with its end word, in the order of the arguments. " +
-      "A text with a line that starts with ``` cannot be written so (that line would end the code block): put it in the JSON string.",
+      `A text with a line that starts with \`\`\` (a code block in a markdown file) would end a block opened with \`\`\`: ${LONGER_FENCE}`,
     "  For example:",
     "```json",
     `{"${CALL_KEY}": {"tool": "${tool?.name ?? "TOOL_NAME"}", "arguments": {${args}}}}`,
@@ -376,7 +384,16 @@ function textsAfter(call: ParsedCall, text: string, from: number, inBlock: boole
   if (text.slice(from, at).trim()) return `The JSON of the request must end its line: the text of ${first} starts on the line after it.`;
   for (const { key, word } of wanted) {
     const end = lineOf(text, at, word);
-    if (end < 0) return `The text of "${key}" (<<${word}) has no line ${word} after it in the code block: end it with a line that is only ${word}.`;
+    if (end < 0) {
+      // most often a line of ``` in the text ended the block: the rest of the text, the end line too, is outside it
+      const fenced = /^[ \t]*```/m.test(text.slice(at));
+      return (
+        `The text of "${key}" (<<${word}) has no line ${word} after it in the code block: end it with a line that is only ${word}. ` +
+        (fenced
+          ? `Your text has a line that starts with \`\`\`, and the code block ended at a line of \`\`\` in it, before ${word}: ${LONGER_FENCE}`
+          : `If your text has a line that starts with \`\`\`, the code block ended there, before ${word}: ${LONGER_FENCE}`)
+      );
+    }
     call.arguments[key] = text.slice(at, end).replace(/\n$/, "");
     at = lineAfter(text, end);
   }

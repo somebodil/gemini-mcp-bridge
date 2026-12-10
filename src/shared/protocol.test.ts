@@ -564,11 +564,41 @@ describe("a text written as it is after the JSON", () => {
     const missing = parseCalls([`${head('{"new_string": "<<END"}')}\nx = 1\n{"mcp_call": {"tool": "a", "arguments": {}}}`]);
     assert.deepEqual(missing.calls, []);
     assert.equal(missing.problems.length, 1, "what follows is its text, not calls");
-    assert.equal(missing.problems[0].error, 'The text of "new_string" (<<END) has no line END after it in the code block: end it with a line that is only END.');
+    assert.match(
+      missing.problems[0].error,
+      /^The text of "new_string" \(<<END\) has no line END after it in the code block: end it with a line that is only END\. If your text has a line that starts with ```, the code block ended there, before END: open the request block with four backticks \(````json\)/,
+    );
     assert.match(parseCalls([`${head('{"new_string": "<<END"}')} x = 1\nEND`]).problems[0]?.error ?? "", /^The JSON of the request must end its line/);
     const plain = parseCalls([], `Here: ${head('{"new_string": "<<END"}')}\nx = 1\nEND`);
     assert.deepEqual(plain.calls, []);
     assert.match(plain.problems[0]?.error ?? "", /goes after the JSON in the same code block: write the request in a code block\.$/);
+  });
+
+  it("is told, when a line of ``` in its text ended the code block, to open the block with four backticks", () => {
+    // what Gemini wrote, as the page's markdown splits it: the ``` that closes the file's own code block closes the
+    // request's block, and END falls out of it
+    const written = [
+      "```json",
+      '{"mcp_call": {"tool": "run_command", "arguments": {"command": "<<END"}}}',
+      "cat >> TODO.md <<'EOF'",
+      "## Deploy",
+      "```bash",
+      "npm run build",
+      "```",
+      "EOF",
+      "END",
+      "```",
+    ];
+    const cut = parseCalls([written.slice(1, 6).join("\n"), ""]);
+    assert.deepEqual(cut.calls, []);
+    assert.match(
+      cut.problems[0]?.error ?? "",
+      /Your text has a line that starts with ```, and the code block ended at a line of ``` in it, before END: open the request block with four backticks \(````json\) and end it with a line of four \(````\), so that the block holds the whole text; .* Do not escape the backticks: \\` is not JSON\.$/,
+    );
+    // in a block of four backticks the page keeps the text whole, and the call reads
+    const whole = parseCalls([written.slice(1, -1).join("\n")]);
+    assert.deepEqual(whole.problems, []);
+    assert.equal(whole.calls[0]?.arguments.command, "cat >> TODO.md <<'EOF'\n## Deploy\n```bash\nnpm run build\n```\nEOF");
   });
 
   it("is asked for when the lines of a shell's here-document follow the JSON instead of being in its string", () => {
