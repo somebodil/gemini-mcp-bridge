@@ -2,12 +2,11 @@
 // leaves when they turn it off; a reload of the page puts it in again, another site does not.
 // On gemini.google.com it knows the page; on any other chat page it finds its way (generic.ts).
 
+import type { TabRequest } from "../shared/config.ts";
 import { startBridge } from "./bridge.ts";
 import { GeminiPage } from "./gemini.ts";
 import { GenericPage } from "./generic.ts";
 import type { Page } from "./page.ts";
-
-type Message = { type: "ping" } | { type: "deactivate" };
 
 const scope = globalThis as { __gmbStop?: () => void };
 // put in a second time: the first one gives way
@@ -28,7 +27,7 @@ function chooseGeneric(): boolean {
 const page: Page = chooseGeneric() ? new GenericPage() : new GeminiPage();
 const stopBridge = startBridge(page);
 
-const onMessage = (msg: Message, _sender: chrome.runtime.MessageSender, sendResponse: (r: unknown) => void) => {
+const onMessage = (msg: TabRequest, _sender: chrome.runtime.MessageSender, sendResponse: (r: unknown) => void) => {
   if (msg.type === "ping") sendResponse("pong");
   else if (msg.type === "deactivate") {
     stop();

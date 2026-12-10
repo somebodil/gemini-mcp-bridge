@@ -23,8 +23,20 @@ Gemini on the web has no API for outside tools, so the extension works through t
 
 3. The extension shows a card under the block and runs the call: at once, or when you press **Run** if you set that tool to *Ask*. The call goes to the MCP server on your computer.
 
+   A long text (the content of a file, a command full of quotes) may stand outside the JSON, as a here-document does in a shell: its value is `"<<END"`, and its lines follow the JSON in the same code block as they are, up to a line `END`. Nothing in them is escaped, so nothing in them can be escaped wrongly.
+
+   ````
+   ```json
+   {"mcp_call": {"tool": "run_command", "arguments": {"command": "<<END"}}}
+   grep -n 'say "hi"' notes.txt
+   END
+   ```
+   ````
+
    The block is read with `JSON.parse` exactly as Gemini wrote it: nothing in it is fixed or guessed. A block `JSON.parse` cannot read does not run; its error goes onto the card, into the console, and back to Gemini, which writes the call again, with the place where `JSON.parse` stopped. Neither does a call whose arguments do not fit the input schema of the tool, as the server gives it (a path with a tab in it, from `\t` written for a backslash and a `t`): what does not fit goes back the same way.
 4. The extension types the results into the input box and sends them. On the page they collapse into a chip too. Gemini continues: it calls more tools or answers you.
+
+Each round (a reply with calls, then the results) takes a while: the instructions ask Gemini to finish a task in as few of them as it can, with every call it can already write in one reply, one command for several steps, and no question before it does what you asked.
 
 Gemini has no connection to the extension. All it knows of it is what the instructions say: that you have a helper on your side, a browser extension, which runs its requests. It follows them as it would follow any other instructions.
 
@@ -51,11 +63,12 @@ cd myproject && npx local-mcp-bridge-server
 The first start makes a config file with a random token and prints what the extension needs:
 
 ```
-local-mcp-bridge-server 0.12.0
+local-mcp-bridge-server 0.13.0
   URL:    http://127.0.0.1:7341/mcp
   Token:  3q2-...
   Config: /home/you/.config/local-mcp-bridge-server/config.json (new)
   Folder: /home/you/myproject (the working folder: commands start here, and relative paths)
+  Files:  their names go to the AI at the start of each conversation (--no-file-list: not)
   Tools:  run_command, read_file, edit_file, list_directory
 ```
 
@@ -99,7 +112,9 @@ Open [Gemini](https://gemini.google.com/app) and click the extension's icon: **O
 
 With local-mcp-bridge-server (0.12.0 and later), Gemini is told where its own folder on your computer is (`~/.gemini`, the one Gemini CLI uses) and gets its instruction files from the first message: `GEMINI.md` of that folder and of the working folder, as they are now, with the files they import with `@`. The server reads them and says so in what it tells about itself, which the extension puts into the instructions as it is: see [Gemini's own folder and instruction files](https://github.com/somebodil/local-mcp-bridge-server#geminis-own-folder-and-instruction-files) there, also for how to leave them out. The extension does so on every chat page, gemini.google.com or another: the AI of a page is taken to be Gemini.
 
-A conversation already going gets all this with your next message. When a file changes, or the server is started again in another folder, a message soon after tells the AI: the extension asks the server again once its list is half a minute old, or at once with **Refresh** under the corner button.
+With 0.13.0 and later, the server also names the files and folders of the working folder (at most 150, four levels deep), so that Gemini reads the ones it needs at once instead of listing folders first. The names are those of when the conversation started: a file made or deleted later is no reason for the extension to send anything (the tools did not change), and Gemini lists the folder when it needs to know.
+
+A conversation already going gets all this with your next message. When an instruction file changes, or the server is started again in another folder, a message soon after tells the AI: the extension asks the server again once its list is half a minute old, or at once with **Refresh** under the corner button.
 
 ### Other chat pages (Gemini Enterprise and others)
 

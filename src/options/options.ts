@@ -1,12 +1,12 @@
 // The options page: servers, tool policies, behavior, and the chat pages that were learned. Every change is saved
-// at once, into the settings as they are stored then: "Always allow" on Gemini's page may have changed others
+// at once, into the settings as they are stored then: "Always allow" on a chat page may have changed others
 // meanwhile.
 
 import {
-  DEFAULT_POLICY,
   DEFAULT_URL,
   isLocalUrl,
   loadSettings,
+  normalizeSettings,
   PERF_LINES_KEY,
   PERF_SERVER_KEY,
   updateSettings,
@@ -18,10 +18,10 @@ import {
   type Settings,
 } from "../shared/config.ts";
 import { h } from "../shared/dom.ts";
-import { t } from "../shared/i18n.ts";
-import { LAYOUTS_KEY, loadLayouts, ROLES, storeLayout, type Role } from "../shared/layouts.ts";
+import { roleName, statusView, t } from "../shared/i18n.ts";
+import { LAYOUTS_KEY, loadLayouts, ROLES, storeLayout, validLayouts, type Layout, type Role } from "../shared/layouts.ts";
 import { failed, problem } from "../shared/report.ts";
-import { own } from "../shared/tools.ts";
+import { policyOf } from "../shared/tools.ts";
 
 let settings: Settings;
 let state: BridgeState | undefined;
@@ -51,7 +51,7 @@ async function update(change: (s: Settings) => void): Promise<void> {
 }
 
 async function loadState(refresh: boolean): Promise<void> {
-  const got = await chrome.runtime.sendMessage<Request, (BridgeState & { error?: string }) | undefined>({ type: "getState", refresh }).catch((e: unknown) => {
+  const got = await chrome.runtime.sendMessage<Request, (BridgeState & { error?: string }) | undefined>({ type: "getState", refresh, hidden: true }).catch((e: unknown) => {
     problem("The extension's service worker did not answer.", e);
     return undefined;
   });
@@ -92,16 +92,15 @@ function serverRow(s: ServerConfig): HTMLElement {
   const status = h("div", { class: "status" });
   const paint = () => {
     const x = state?.servers.find((y) => y.id === s.id);
-    status.className = `status ${x?.status === "ok" ? "ok" : x?.status === "error" ? "err" : "muted"}`;
-    status.textContent = !x
+    const v = x ? statusView(x.status) : null;
+    status.className = `status ${v?.cls ?? "muted"}`;
+    status.textContent = !x || !v
       ? ""
       : x.status === "ok"
-        ? `${t("statusOk")} · ${x.serverName ?? ""} · ${t("tools", { n: x.toolCount })}`
+        ? `${v.text} · ${x.serverName ?? ""} · ${t("tools", { n: x.toolCount })}`
         : x.status === "error"
-          ? `${t("statusError")}: ${x.error ?? ""}`
-          : x.status === "off"
-            ? t("statusOff")
-            : t("statusConnecting");
+          ? `${v.text}: ${x.error ?? ""}`
+          : v.text;
   };
   painters.push(paint);
   paint();
@@ -157,7 +156,7 @@ function renderTools(): void {
       ["off", t("optOff")],
     ] as const) {
       const o = h("option", { value: v }, label);
-      if ((own(settings.policies, tool.name) ?? DEFAULT_POLICY) === v) o.selected = true;
+      if (policyOf(settings.policies, tool.name) === v) o.selected = true;
       select.append(o);
     }
     select.addEventListener("change", () => void update((s) => void (s.policies[tool.name] = select.value as Policy)));
@@ -167,15 +166,16 @@ function renderTools(): void {
 }
 
 /** The learned pages: each site with when it was learned, what of it was found, and Delete. */
-async function renderLayouts(): Promise<void> {
+/** The sites learned: `given` as a change brought them, else as stored. */
+async function renderLayouts(given?: Record<string, Layout>): Promise<void> {
   const box = document.getElementById("layouts");
   if (!box) return;
-  const all = Object.entries(await loadLayouts()).sort(([a], [b]) => a.localeCompare(b));
+  const all = Object.entries(given ?? (await loadLayouts())).sort(([a], [b]) => a.localeCompare(b));
   if (!all.length) {
     box.replaceChildren(h("p", { class: "muted" }, t("optNoLearned")));
     return;
   }
-  const names = (roles: readonly Role[]) => roles.map((r) => t(`role_${r}`)).join(", ");
+  const names = (roles: readonly Role[]) => roles.map(roleName).join(", ");
   const rows = all.map(([site, l]) => {
     const found = ROLES.filter((r) => l[r] !== undefined);
     const missing = ROLES.filter((r) => !found.includes(r));
@@ -286,17 +286,17 @@ async function main(): Promise<void> {
   document.title = t("optTitle");
   settings = await loadSettings();
   render();
-  // a tool allowed on Gemini's page shows here at once (the rest of the page keeps what is being typed)
+  // a tool allowed on a chat page shows here at once (the rest of the page keeps what is being typed)
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area === "session" && (changes[PERF_LINES_KEY] || changes[PERF_SERVER_KEY])) void perfPaint();
-    if (area === "local" && changes[LAYOUTS_KEY]) void renderLayouts();
+    if (area === "local" && changes[LAYOUTS_KEY]) void renderLayouts(validLayouts(changes[LAYOUTS_KEY].newValue));
     if (area !== "local" || !changes.settings) return;
-    void loadSettings().then((fresh) => {
-      // this page's own change: the table already shows it (a repaint would take the focus out of a box)
-      if (JSON.stringify(fresh) === JSON.stringify(settings)) return;
-      settings = fresh;
-      renderTools();
-    });
+    // read as loadSettings() reads them
+    const fresh = normalizeSettings(changes.settings.newValue as Partial<Settings> | undefined);
+    // this page's own change: the table already shows it (a repaint would take the focus out of a box)
+    if (JSON.stringify(fresh) === JSON.stringify(settings)) return;
+    settings = fresh;
+    renderTools();
   });
   await loadState(false);
 }

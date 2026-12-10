@@ -1,6 +1,7 @@
-// How long a message's answer is waited for on a page the extension finds its way on (generic.ts). The extension
-// errs on the side of waiting: an answer may take many minutes to start (a model that thinks first), and a call
-// in an answer that is no longer waited for does not run.
+// How long a message's answer is waited for, and how long a send is tried: on gemini.google.com (gemini.ts) and
+// on the pages the extension finds its way on (generic.ts, which also weighs the page's sign that it writes). The
+// extension errs on the side of waiting: an answer may take many minutes to start (a model that thinks first), and
+// a call in an answer that is no longer waited for does not run.
 
 import { TEST_BUILD } from "../shared/dom.ts";
 

@@ -15,7 +15,7 @@ export interface ServerConfig {
   enabled: boolean;
 }
 
-/** What the page of Gemini needs of the settings. */
+/** What a chat page needs of the settings. */
 export interface Behavior {
   /** Send the results to Gemini by itself; off: the results wait in the input box for the user to send. */
   autoSend: boolean;
@@ -126,7 +126,7 @@ export interface BridgeState {
   servers: ServerState[];
   /** Tools Gemini is told about: those not turned off. */
   tools: ExposedTool[];
-  /** Tools turned off in the options, listed there so that they can be turned on again. */
+  /** Tools turned off in the options, listed there so that they can be turned on again (asked for with `hidden`). */
   hiddenTools: ExposedTool[];
   notes: string[];
   behavior: Behavior;
@@ -134,8 +134,9 @@ export interface BridgeState {
 }
 
 export type Request =
-  | { type: "getState"; refresh?: boolean }
-  /** "Always allow" on a card: the tool runs without asking on the site of the page that sent this, from now on. */
+  /** `hidden`: with the tools turned off (the options page lists them; a chat page has no use for them). */
+  | { type: "getState"; refresh?: boolean; hidden?: boolean }
+  /** "Always allow" on a card: the tool runs without asking from now on, in every tab (its policy becomes "auto"). */
   | { type: "alwaysAllow"; tool: string }
   | { type: "openOptions" }
   /** From the page script: turn the bridge off in its own tab. */
@@ -149,6 +150,9 @@ export type Request =
 export const PERF_LINES_KEY = "perfLines";
 export const PERF_SERVER_KEY = "perfServer";
 export type PerfServer = { ok: true; file: string } | { ok: false; why: "none" | "old" | "error"; error?: string };
+
+/** From the service worker to a tab's page script: "ping" is answered "pong"; "deactivate" stops it. */
+export type TabRequest = { type: "ping" } | { type: "deactivate" };
 
 /** `approved`: the user pressed Run for this very call. The service worker runs an "ask" tool only then. */
 export type PortRequest = { type: "call"; tool: string; arguments: Record<string, unknown>; approved: boolean } | { type: "ping" };

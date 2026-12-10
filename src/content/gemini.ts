@@ -8,11 +8,11 @@
 // or switching chats therefore never runs the calls on the page.
 
 import { t } from "../shared/i18n.ts";
-import { instructionsEndLine, looksLikeCall, MARK, parseCalls, resultsEnd, summarizeResults, TOOLS_HEADING } from "../shared/protocol.ts";
+import { instructionsEndLine, looksLikeCall, MARK, parseBlock, parseCalls, resultsEnd, summarizeResults, TOOLS_HEADING } from "../shared/protocol.ts";
 import { problem } from "../shared/report.ts";
 import { caretToStart, dbg, selectAllIn, sleep, type Finished, type Item, type Page, type Progress } from "./page.ts";
 import { Card, collapse } from "./ui.ts";
-import { SEND_TRY_MS, SEND_WAIT_MS } from "./waiting.ts";
+import { EXPECT_IDLE_MS, SEND_TRY_MS, SEND_WAIT_MS } from "./waiting.ts";
 
 const SEL = {
   editor: "rich-textarea .ql-editor",
@@ -99,6 +99,12 @@ interface Block {
   text: string;
 }
 
+/** Folds the results that start at line `start` of a user message (`lines`, their texts `texts`) into a chip that sums them up. */
+function foldResults(lines: HTMLElement[], texts: string[], start: number, key?: string): void {
+  const end = resultsEnd(texts, start);
+  collapse(lines.slice(start, end), t("chipResults", { s: summarizeResults(texts.slice(start, end).join("\n")) }), key);
+}
+
 function codeBlocks(el: HTMLElement): Block[] {
   const blocks: Block[] = [];
   const seen = new Set<Element>();
@@ -155,6 +161,15 @@ function replaceText(text: string): boolean {
   return document.execCommand("insertText", false, text);
 }
 
+/** Counts the stops: a send still trying when the extension was turned off gives up. */
+let stops = 0;
+
+/** When the user last pressed Gemini's stop button. */
+let stoppedAt = 0;
+
+/** A click on send that Gemini did not take is made again after this long. */
+const RECLICK_MS = 2500;
+
 /**
  * Clicks send once the button is ready; true when Gemini started writing or the box emptied.
  * Quill takes text written into the box into its model a moment later (through a MutationObserver), and Gemini
@@ -162,12 +177,6 @@ function replaceText(text: string): boolean {
  * A click Gemini did not take (a dialog came up over the page at that moment) is made again after a while: Gemini
  * empties the box at once when it takes one.
  */
-/** Counts the stops: a send still trying when the extension was turned off gives up. */
-let stops = 0;
-
-/** When the user last pressed Gemini's stop button. */
-let stoppedAt = 0;
-
 async function submit(timeoutMs = SEND_TRY_MS): Promise<boolean> {
   await sleep(300);
   const gen = stops;
@@ -195,17 +204,10 @@ async function submit(timeoutMs = SEND_TRY_MS): Promise<boolean> {
   return clicks > 0 && (isGenerating() || editorText() === "");
 }
 
-const RECLICK_MS = 2500;
-
 // ---------------------------------------------------------------------------------------------------------
 // Watching the replies
 
 const STABLE_MS = 1200;
-/**
- * A message is no longer waited for when Gemini has not been writing for this long: counted from the send or from
- * when it last wrote, so an answer that took long is still taken when it ends.
- */
-const EXPECT_IDLE_MS = 10 * 60_000;
 
 /** The message this tab sent and waits for the answer to. */
 interface Expect {
@@ -233,9 +235,8 @@ function replyIds(): Set<string> {
   return new Set(responses().map((r, i) => responseId(r, i)));
 }
 
-/** The user message right before `reply` on the page (walking back from the last one). */
-function queryBefore(reply: HTMLElement): HTMLElement | null {
-  const qs = queries();
+/** The user message right before `reply` among the user messages `qs` (walking back from the last one). */
+function queryBefore(reply: HTMLElement, qs: HTMLElement[]): HTMLElement | null {
   for (let i = qs.length - 1; i >= 0; i--) if (qs[i].compareDocumentPosition(reply) & Node.DOCUMENT_POSITION_FOLLOWING) return qs[i];
   return null;
 }
@@ -249,8 +250,11 @@ export class GeminiPage implements Page {
   private latest = { id: "", raw: "", since: 0 };
   /** Cards by reply id and block number, for the conversation on the page. */
   private readonly cards = new Map<string, Card>();
-  /** Messages already given their chips, and earlier replies already given their cards: skipped by each tick. */
-  private doneQueries = new WeakSet<HTMLElement>();
+  /**
+   * Messages already given their chips (each with the box of its text then: Gemini may draw that box anew), and
+   * earlier replies already given their cards: skipped by each tick.
+   */
+  private doneQueries = new WeakMap<HTMLElement, HTMLElement>();
   private doneReplies = new WeakSet<HTMLElement>();
 
   editorText = editorText;
@@ -315,23 +319,25 @@ export class GeminiPage implements Page {
 
   tick(active: boolean, busy: boolean): Finished | null {
     const generating = isGenerating();
+    const qs = queries();
     // Gemini writes, but not for a message this tab sent (a suggestion chip, "regenerate"): the answer is the
     // reply that comes after the replies there are now, to the user message that is last now
     if (generating && !this.expecting && active) {
-      const last = queries().at(-1);
+      const last = qs.at(-1);
       if (last) this.expecting = { print: fingerprint(queryText(last)), before: replyIds(), at: Date.now() };
     }
-    // a reply that is being written is still awaited, however long it takes, and taken when it ends
+    // a reply that is being written is still awaited, however long it takes, and taken when it ends: the idle time
+    // counts from the send or from when Gemini last wrote
     if (this.expecting && generating) this.expecting.at = Date.now();
     if (this.expecting && !generating && Date.now() - this.expecting.at > EXPECT_IDLE_MS) {
       problem(
         `No reply to the message was found: Gemini has not been writing for ${EXPECT_IDLE_MS / 60_000} minutes, and the bridge stopped waiting for it. Gemini's page may have changed (the status menu has "Copy page structure").`,
       );
-      this.expecting = null;
+      this.unexpect();
     }
     const list = responses();
-    const awaited = this.awaitedReply(list);
-    this.decorate(list, awaited?.id, generating);
+    const awaited = this.awaitedReply(list, qs);
+    this.decorate(list, qs, awaited?.id, generating);
     this.prog = this.expecting
       ? { writing: generating, replySeen: !!awaited, calls: awaited ? codeBlocks(awaited.reply).filter((b) => looksLikeCall(b.text)).length : 0, how: "known" }
       : null;
@@ -345,19 +351,17 @@ export class GeminiPage implements Page {
     const { reply, id } = awaited;
     this.handled.add(id);
     const given = this.expecting?.given;
-    this.expecting = null;
-    this.prog = null;
+    this.unexpect();
     dbg("reply finished", id);
     return { items: () => this.itemsOf(reply, id), present: () => replyIds().has(id), given };
   }
 
   otherConversation(): void {
-    this.expecting = null;
-    this.prog = null;
+    this.unexpect();
     for (const c of this.cards.values()) c.drop();
     this.cards.clear();
     this.handled.clear();
-    this.doneQueries = new WeakSet();
+    this.doneQueries = new WeakMap();
     this.doneReplies = new WeakSet();
   }
 
@@ -369,14 +373,14 @@ export class GeminiPage implements Page {
   }
 
   /** The last reply, when it is the answer to the expected message. */
-  private awaitedReply(list: HTMLElement[]): { reply: HTMLElement; id: string } | null {
+  private awaitedReply(list: HTMLElement[], qs: HTMLElement[]): { reply: HTMLElement; id: string } | null {
     const e = this.expecting;
     if (!e) return null;
     const reply = list.at(-1);
     if (!reply) return null;
     const id = responseId(reply, list.length - 1);
     if (this.handled.has(id) || e.before.has(id)) return null;
-    const q = queryBefore(reply);
+    const q = queryBefore(reply, qs);
     if (!q || fingerprint(queryText(q)) !== e.print) return null;
     return { reply, id };
   }
@@ -387,12 +391,18 @@ export class GeminiPage implements Page {
       card = new Card();
       this.cards.set(key, card);
     }
-    if (card.host.previousElementSibling !== anchor) anchor.after(card.host);
+    card.placeAfter(anchor);
     return card;
   }
 
   /** Cards under the call blocks, chips over the instruction and result messages: each done once. */
-  private decorate(list: HTMLElement[], awaitedId: string | undefined, generating: boolean): void {
+  private decorate(list: HTMLElement[], qs: HTMLElement[], awaitedId: string | undefined, generating: boolean): void {
+    this.placeCards(list, awaitedId, generating);
+    this.placeChips(qs);
+  }
+
+  /** Cards under the call blocks of the replies; an earlier reply is done once its cards are placed. */
+  private placeCards(list: HTMLElement[], awaitedId: string | undefined, generating: boolean): void {
     const e = this.expecting;
     list.forEach((resp, i) => {
       const isLast = i === list.length - 1;
@@ -406,28 +416,28 @@ export class GeminiPage implements Page {
           const card = this.cardFor(`${id}#${j}`, b.anchor);
           if (card.mode === "live") return;
           const mode = live ? "waiting" : "earlier";
-          if (card.mode !== mode || card.text !== b.text) {
-            const parsed = parseCalls([b.text]);
-            card.setCalls(parsed.calls, parsed.problems, mode);
-            card.mode = mode;
-            card.text = b.text;
-          }
+          card.showBlock(b.text, mode, mode);
           if (!card.host.isConnected) complete = false;
         });
       // the last reply may still change; earlier ones are done once their cards are placed
       if (!isLast && complete) this.doneReplies.add(resp);
     });
-    for (const q of queries()) {
+  }
+
+  /** Chips over the instructions and the results in the user's messages `qs`: each message done once. */
+  private placeChips(qs: HTMLElement[]): void {
+    for (const q of qs) {
+      const seen = this.doneQueries.get(q);
+      if (seen && q.contains(seen)) continue;
       const box = queryTextBox(q);
-      if (!box || this.doneQueries.has(box)) continue;
+      if (!box) continue;
       const lines = queryLines(q);
       if (!lines.length) continue;
-      this.doneQueries.add(box);
+      this.doneQueries.set(q, box);
       const texts = lines.map((l) => (l.textContent ?? "").trim());
       if (texts[0]?.startsWith(MARK.results)) {
         // results, perhaps followed by the user's own text
-        const endR = resultsEnd(texts, 0);
-        collapse(lines.slice(0, endR), t("chipResults", { s: summarizeResults(texts.slice(0, endR).join("\n")) }));
+        foldResults(lines, texts, 0);
         continue;
       }
       const start = texts.findIndex((x) => x.startsWith(MARK.instructions) || x.startsWith(MARK.toolsUpdate));
@@ -439,10 +449,7 @@ export class GeminiPage implements Page {
       collapse(lines.slice(start, end < 0 ? undefined : end + 1), texts[start].startsWith(MARK.instructions) ? t("chipInstructions", { n: count }) : t("chipUpdate"));
       // results that waited for the user's message come after the instructions in the same message
       const r = texts.findIndex((x, k) => k > (end < 0 ? start : end) && x.startsWith(MARK.results));
-      if (r >= 0) {
-        const endR = resultsEnd(texts, r);
-        collapse(lines.slice(r, endR), t("chipResults", { s: summarizeResults(texts.slice(r, endR).join("\n")) }), "results");
-      }
+      if (r >= 0) foldResults(lines, texts, r, "results");
     }
   }
 
@@ -452,7 +459,7 @@ export class GeminiPage implements Page {
     let j = 0;
     for (const b of codeBlocks(resp)) {
       if (!looksLikeCall(b.text)) continue;
-      items.push({ card: this.cardFor(`${id}#${j++}`, b.anchor), ...parseCalls([b.text]) });
+      items.push({ card: this.cardFor(`${id}#${j++}`, b.anchor), ...parseBlock(b.text) });
     }
     if (!items.length) {
       // Gemini dropped the code fence: the card goes at the end of the reply

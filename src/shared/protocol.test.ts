@@ -9,6 +9,7 @@ import {
   instructionsEndLine,
   looksLikeCall,
   MARK,
+  parseBlock,
   parseCalls,
   resultsEnd,
   schemaErrors,
@@ -378,7 +379,8 @@ describe("escapes", () => {
   });
 
   it("reports what JSON.parse does not read, with its error and how to write it", () => {
-    const hint = / In a JSON string, write each backslash as \\\\, each double quote as \\", each line break as \\n and each tab as \\t\.$/;
+    const hint =
+      / In a JSON string, write each backslash as \\\\, each double quote as \\", each line break as \\n and each tab as \\t\. Or leave a long text out of the JSON: "<<END" as its value, then its lines as they are after the JSON in the same block, then a line END\.$/;
     const cases: [string, RegExp][] = [
       // a backslash not doubled
       [naive(String.raw`grep -E '\d+' f`), /Bad escaped character/],
@@ -500,5 +502,110 @@ describe("arguments against the tool's input schema", () => {
   it("pass when there is no schema, or one the validator cannot read: the server says what is wrong", () => {
     assert.equal(schemaErrors({ name: "x" }, { a: 1 }), undefined);
     assert.equal(schemaErrors({ name: "x", inputSchema: { type: "object", properties: { a: { $ref: "#/nowhere" } } } as never }, { a: 1 }), undefined);
+  });
+});
+
+describe("a text written as it is after the JSON", () => {
+  const head = (args: string) => `{"mcp_call": {"tool": "edit_file", "arguments": ${args}}}`;
+
+  it("is the argument whose value is <<WORD: its lines up to the end word, nothing in them escaped", () => {
+    const text = "print('hi, \"you\"')\nprint(\"a\\tb\")\n\tpath = r\"C:\\new\\table\"\n";
+    const r = parseCalls([`${head('{"path": "a.py", "new_string": "<<END"}')}\n${text}END\n`]);
+    assert.deepEqual(r.problems, []);
+    // without the line break before the end word, as a JSON string would have it
+    assert.deepEqual(r.calls[0]?.arguments, { path: "a.py", new_string: text.slice(0, -1) });
+    // an end word in quotes, as a shell's, and an empty text
+    assert.equal(parseCalls([`${head(`{"command": "<<'PY'"}`)}\nx = 1\nPY`]).calls[0]?.arguments.command, "x = 1");
+    assert.equal(parseCalls([`${head('{"content": "<<E"}')}\nE`]).calls[0]?.arguments.content, "");
+  });
+
+  it("takes several, in the order of the arguments, and reads the calls after them", () => {
+    const block = [
+      head('{"path": "a.py", "old_string": "<<OLD", "new_string": "<<NEW"}'),
+      "x = 1",
+      "OLD",
+      'note = {"mcp_call": "only text"}',
+      "NEW",
+      '{"mcp_call": {"tool": "run_command", "arguments": {"command": "python3 a.py"}}}',
+    ].join("\n");
+    const r = parseCalls([block]);
+    assert.deepEqual(r.problems, []);
+    assert.deepEqual(
+      r.calls.map((c) => c.arguments),
+      [{ path: "a.py", old_string: "x = 1", new_string: 'note = {"mcp_call": "only text"}' }, { command: "python3 a.py" }],
+    );
+  });
+
+  it("is reported when its end word is missing, when the JSON does not end its line, and outside a code block", () => {
+    const missing = parseCalls([`${head('{"new_string": "<<END"}')}\nx = 1\n{"mcp_call": {"tool": "a", "arguments": {}}}`]);
+    assert.deepEqual(missing.calls, []);
+    assert.equal(missing.problems.length, 1, "what follows is its text, not calls");
+    assert.equal(missing.problems[0].error, 'The text of "new_string" (<<END) has no line END after it in the code block: end it with a line that is only END.');
+    assert.match(parseCalls([`${head('{"new_string": "<<END"}')} x = 1\nEND`]).problems[0]?.error ?? "", /^The JSON of the request must end its line/);
+    const plain = parseCalls([], `Here: ${head('{"new_string": "<<END"}')}\nx = 1\nEND`);
+    assert.deepEqual(plain.calls, []);
+    assert.match(plain.problems[0]?.error ?? "", /goes after the JSON in the same code block: write the request in a code block\.$/);
+  });
+
+  it("is asked for when the lines of a shell's here-document follow the JSON instead of being in its string", () => {
+    const r = parseCalls([`{"mcp_call": {"tool": "run_command", "arguments": {"command": "cat > a.py <<'EOF'"}}}\nprint(1)\nEOF`]);
+    assert.deepEqual(r.calls, []);
+    assert.match(r.problems[0]?.error ?? "", /^"command" ends with a here-document \(<<EOF\) whose lines are after the JSON, not in the string: the tool would get none of them\. Write the whole value after the JSON instead: "command": "<<END"/);
+    // in the string, it is the command's own
+    assert.equal(parseCalls([JSON.stringify(call("cat > a.py <<'EOF'\nprint(1)\nEOF"))]).problems.length, 0);
+  });
+
+  it("is shown in the instructions with an example that reads back as it says", () => {
+    const run = { name: "run_command", inputSchema: { type: "object", properties: { command: { type: "string" }, cwd: { type: "string" } }, required: ["command"] } };
+    for (const tools of [[readFile, run], [readFile]]) {
+      const lines = buildInstructions(tools).split("\n");
+      const at = lines.indexOf("  For example:");
+      assert.equal(lines[at + 1], "```json");
+      const end = lines.indexOf("```", at + 2);
+      const r = parseCalls([lines.slice(at + 2, end).join("\n")]);
+      assert.deepEqual(r.problems, []);
+      assert.equal(Object.values(r.calls[0].arguments).at(-1), lines.slice(at + 3, end - 1).join("\n"));
+      assert.match(r.calls[0].tool, tools.length > 1 ? /^run_command$/ : /^TOOL_NAME$/);
+    }
+    assert.match(buildInstructions([readFile]), /\n {2}A single quote is written as it is: \\x27 and \\' are not JSON, and JSON\.parse stops there\.\n/);
+  });
+});
+
+describe("the rules for few rounds", () => {
+  it("ask for every request that can be written now, a change with its check, and no stop half-way", () => {
+    const text = buildInstructions([readFile]);
+    assert.match(text, /\n- Every round \(your requests, then my helper's results\) makes me wait: finish the task in as few rounds as you can\.\n/);
+    assert.match(text, /write a change and the command that checks it in one reply\./);
+    assert.match(text, /Do not ask me before you do what I asked, and do not stop half-way to tell me/);
+  });
+});
+
+describe("the hash of the tools", () => {
+  it("leaves out the file list of local-mcp-bridge-server, which changes with each file", () => {
+    const note = "Computer: macOS.\nWorking folder: /w.";
+    const list = (...files: string[]) => `${note}\nFiles in the working folder now (all, 4 levels deep; hidden ones left out):\n${files.map((f) => `- ${f}`).join("\n")}`;
+    assert.equal(toolsHash([readFile], [list("a.txt (1 bytes)")]), toolsHash([readFile], [note]));
+    assert.equal(toolsHash([readFile], [list("a.txt (1 bytes)", "b/")]), toolsHash([readFile], [list("c.txt (9 bytes)")]));
+    assert.equal(toolsHash([readFile], [`${note}\nFiles in the working folder now: none.`]), toolsHash([readFile], [note]));
+    // what comes after the list still counts
+    assert.notEqual(toolsHash([readFile], [`${list("a")}\nAnswer in Korean.`]), toolsHash([readFile], [note]));
+  });
+});
+
+describe("one code block, read once", () => {
+  it("gives what parseCalls gives for the block, the same answer for the same text", () => {
+    const text = '{"mcp_call": {"tool": "read_file", "arguments": {"path": "a"}}}';
+    const first = parseBlock(text);
+    assert.deepEqual(first, parseCalls([text]));
+    assert.equal(parseBlock(text), first);
+    assert.deepEqual(parseBlock('{"mcp_call": {"tool": "x", "arguments": {').problems.length, 1);
+  });
+
+  it("keeps the last texts only", () => {
+    const text = (i: number) => `{"mcp_call": {"tool": "t${i}", "arguments": {}}}`;
+    const first = parseBlock(text(0));
+    for (let i = 1; i <= 16; i++) parseBlock(text(i));
+    assert.notEqual(parseBlock(text(0)), first);
+    assert.deepEqual(parseBlock(text(0)), first);
   });
 });

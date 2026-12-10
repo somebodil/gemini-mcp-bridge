@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { Policy } from "./config.ts";
-import { alwaysAllow, exposeTools, noSuchTool, own } from "./tools.ts";
+import { alwaysAllow, exposeTools, noSuchTool, own, policyOf } from "./tools.ts";
 
 const servers = [
   { id: "a", name: "local", tools: [{ name: "read_file" }, { name: "run_command" }] },
@@ -51,6 +51,11 @@ describe("Always allow", () => {
     alwaysAllow(policies, "new");
     alwaysAllow(policies, "off");
     assert.deepEqual(policies, { a: "auto", new: "auto", off: "off" });
+  });
+
+  it("is how a tool runs: its own policy, else Auto (also for a name every object inherits)", () => {
+    const policies: Record<string, Policy> = { a: "ask", b: "off" };
+    assert.deepEqual(["a", "b", "c", "toString", "constructor"].map((n) => policyOf(policies, n)), ["ask", "off", "auto", "auto", "auto"]);
   });
 
   it("takes a tool named like what every object inherits, and never the prototype", () => {

@@ -4,18 +4,18 @@
 
 import type { BridgeState } from "../shared/config.ts";
 import { h, onTrustedClick, SHADOW_MODE } from "../shared/dom.ts";
-import { t } from "../shared/i18n.ts";
-import { argumentsText, type ParsedCall, type ParseProblem } from "../shared/protocol.ts";
+import { roleName, statusView, t } from "../shared/i18n.ts";
+import { argumentsText, parseBlock, type ParsedCall, type ParseProblem } from "../shared/protocol.ts";
 import { ROLES, type Role } from "./layout.ts";
 import type { Found, LearnView } from "./learn.ts";
-import { ROLE_COLOR, roleName } from "./overlay.ts";
+import { ROLE_COLOR } from "./overlay.ts";
 
 /** The buttons of a new question stay disabled this long: a key pressed while typing does not answer it. */
 const ASK_GUARD_MS = 600;
 
 /** Characters that change how text is shown without being seen (bidi controls, zero-width) are shown as \u{...}. */
 function visible(s: string): string {
-  return s.replace(/[​-‏‪-‮⁠-⁩﻿]/g, (c) => `\\u{${c.codePointAt(0)?.toString(16).toUpperCase()}}`);
+  return s.replace(/[\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g, (c) => `\\u{${c.codePointAt(0)?.toString(16).toUpperCase()}}`);
 }
 
 /**
@@ -76,6 +76,7 @@ pre { margin: 4px 0 0; padding: 8px; max-height: 240px; overflow: auto; white-sp
 pre.full { max-height: none; }
 details > summary { cursor: pointer; color: var(--muted); margin-top: 4px; }
 .ok { color: var(--ok); } .err { color: var(--err); } .warn { color: var(--warn); } .muted { color: var(--muted); }
+@keyframes spin { to { transform: rotate(360deg); } }
 `;
 
 /** One stylesheet object for all cards (and one for the button): not a <style> in each shadow root. */
@@ -88,7 +89,7 @@ function sheet(css: string): CSSStyleSheet {
 // ---------------------------------------------------------------------------------------------------------
 // Cards
 
-export type RowState = "waiting" | "ask" | "running" | "done" | "error" | "denied" | "earlier" | "skipped" | "unreadable";
+type RowState = "waiting" | "ask" | "running" | "done" | "error" | "denied" | "earlier" | "skipped" | "unreadable";
 type Decision = "run" | "always" | "deny";
 
 const CARD_SHEET = sheet(`${BASE_CSS}
@@ -100,7 +101,6 @@ const CARD_SHEET = sheet(`${BASE_CSS}
 .ask { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 6px; }
 .spin { display: inline-block; width: 10px; height: 10px; border: 2px solid var(--muted); border-top-color: transparent; border-radius: 50%;
   animation: spin 0.8s linear infinite; vertical-align: -1px; }
-@keyframes spin { to { transform: rotate(360deg); } }
 `);
 
 export class Row {
@@ -187,13 +187,26 @@ export class Row {
 }
 
 let dark = false;
-const allCards = new Set<Card>();
+/** The hosts of the cards and of the status button: they follow the page's theme. */
+const themed = new Set<HTMLElement>();
 
 /** The page's theme, read once per tick; cards and the button follow it. */
 export function setTheme(isDark: boolean): void {
   if (isDark === dark) return;
   dark = isDark;
-  for (const c of allCards) c.host.toggleAttribute("data-dark", dark);
+  for (const host of themed) host.toggleAttribute("data-dark", dark);
+}
+
+/** `host` takes the page's theme now and whenever it changes, until it leaves the page (leave). */
+function followTheme(host: HTMLElement): void {
+  host.toggleAttribute("data-dark", dark);
+  themed.add(host);
+}
+
+/** Takes `host` off the page, and out of what follows the theme. */
+function leave(host: HTMLElement): void {
+  themed.delete(host);
+  host.remove();
 }
 
 export class Card {
@@ -211,8 +224,24 @@ export class Card {
     root.adoptedStyleSheets = [CARD_SHEET];
     this.box = h("div", { class: "card" });
     root.append(this.box);
-    this.host.toggleAttribute("data-dark", dark);
-    allCards.add(this);
+    followTheme(this.host);
+  }
+
+  /** Right after `anchor`, its code block (a page may have drawn the block anew, or moved the card). */
+  placeAfter(anchor: Element): void {
+    if (this.host.previousElementSibling !== anchor) anchor.after(this.host);
+  }
+
+  /**
+   * Rows for the calls of the code block `text`, shown as `rowState`: made again only when the text or the mode
+   * changed (a block still being written grows). A live card stays as it is: its calls are being handled.
+   */
+  showBlock(text: string, mode: Card["mode"], rowState: RowState): void {
+    if (this.mode === "live" || (this.mode === mode && this.text === text)) return;
+    const parsed = parseBlock(text);
+    this.setCalls(parsed.calls, parsed.problems, rowState);
+    this.mode = mode;
+    this.text = text;
   }
 
   /** One row per call, and one per block that could not be read (with the reason). */
@@ -230,8 +259,7 @@ export class Card {
 
   /** Leaves the page for good (another conversation was opened, or the bridge was turned off). */
   drop(): void {
-    allCards.delete(this);
-    this.host.remove();
+    leave(this.host);
   }
 }
 
@@ -259,7 +287,7 @@ export type LearnBox =
   | { kind: "results"; roles: { role: Role; found: Found; detail: string; note?: string }[]; saved: boolean; message?: string }
   | { kind: "picking"; role: Role; current: string };
 
-export interface PillHandlers {
+interface PillHandlers {
   /** The page is not gemini.google.com: the panel says so. */
   generic: boolean;
   onToggleChat(on: boolean): void;
@@ -278,11 +306,10 @@ export interface PillHandlers {
 
 const PILL_SHEET = sheet(`${BASE_CSS}
 :host { position: fixed; right: 16px; bottom: 16px; z-index: 2147483000; }
-:host([data-down]) .panel, :host([data-down]) .notice { bottom: auto; top: 44px; }
-:host([data-left]) .panel, :host([data-left]) .notice { right: auto; left: 0; }
-.pill { touch-action: none; }
+:host([data-down]) .panel, :host([data-down]) .notice, :host([data-down]) .flow { bottom: auto; top: 44px; }
+:host([data-left]) .panel, :host([data-left]) .notice, :host([data-left]) .flow { right: auto; left: 0; }
 .pill { display: flex; align-items: center; gap: 6px; padding: 6px 12px; border-radius: 999px; border: 1px solid var(--line);
-  background: var(--bg); color: var(--fg); box-shadow: 0 1px 3px rgba(0,0,0,.2); }
+  background: var(--bg); color: var(--fg); box-shadow: 0 1px 3px rgba(0,0,0,.2); touch-action: none; }
 .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
 .dot.ok { background: var(--ok); } .dot.err { background: var(--err); } .dot.warn { background: var(--warn); }
 .panel { position: absolute; right: 0; bottom: 44px; width: 320px; max-width: calc(100vw - 32px); padding: 12px; border-radius: 12px;
@@ -325,8 +352,6 @@ label { display: flex; gap: 8px; align-items: center; cursor: pointer; }
 .flow { position: absolute; right: 0; bottom: 44px; width: max-content; max-width: min(320px, calc(100vw - 32px)); padding: 6px 10px;
   border-radius: 10px; border: 1px solid var(--line); background: var(--bg); box-shadow: 0 1px 4px rgba(0,0,0,.2); display: grid; gap: 6px; font-size: 12px; }
 .flow.warn { border-color: var(--warn); }
-:host([data-down]) .flow { bottom: auto; top: 44px; }
-:host([data-left]) .flow { right: auto; left: 0; }
 /* moved away from the page's input box (dodge): the status line and a notice beside the button, or at the top */
 :host([data-float="side"]) .flow, :host([data-float="side"]) .notice { bottom: 0; top: auto; right: calc(100% + 8px); left: auto; }
 :host([data-left][data-float="side"]) .flow, :host([data-left][data-float="side"]) .notice { right: auto; left: calc(100% + 8px); }
@@ -334,7 +359,6 @@ label { display: flex; gap: 8px; align-items: center; cursor: pointer; }
 .flow .line { display: flex; align-items: center; gap: 6px; }
 .spin { display: inline-block; width: 9px; height: 9px; border: 2px solid var(--muted); border-top-color: transparent; border-radius: 50%;
   animation: spin 0.8s linear infinite; flex: none; }
-@keyframes spin { to { transform: rotate(360deg); } }
 .swatch { display: inline-block; width: 9px; height: 9px; border-radius: 2px; background: var(--c); margin-right: 5px; vertical-align: 0; }
 `);
 
@@ -346,11 +370,18 @@ interface PillView {
   site: { learned: number | null } | null;
   learn: LearnBox | null;
   flow: FlowView | null;
-  /** Where the page's input box and send button are: the learning box moves away from them. */
+  /** Where the page's input box and send button are: the boxes of the button move away from them (dodge). */
   avoid?: () => DOMRect[];
 }
 
 const POS_KEY = "gmb-pill-pos";
+
+/** The square of a part's color, as the outlines on the page have it. */
+function swatch(role: Role): HTMLElement {
+  const el = h("span", { class: "swatch" });
+  el.style.setProperty("--c", ROLE_COLOR[role]);
+  return el;
+}
 
 export class Pill {
   readonly host: HTMLElement;
@@ -360,6 +391,8 @@ export class Pill {
   private readonly handlers: PillHandlers;
   /** The button was dragged: the click that ends the drag does not open the panel. */
   private dragged = false;
+  /** What the last render drew (keyOf): a render that would draw the same leaves the boxes as they are. */
+  private drawn = "";
 
   constructor(handlers: PillHandlers) {
     this.handlers = handlers;
@@ -367,6 +400,7 @@ export class Pill {
     this.root = this.host.attachShadow({ mode: SHADOW_MODE });
     this.root.adoptedStyleSheets = [PILL_SHEET];
     document.documentElement.append(this.host);
+    followTheme(this.host);
     this.place(this.saved());
     this.root.addEventListener("pointerdown", (e) => this.drag(e as PointerEvent));
   }
@@ -428,10 +462,21 @@ export class Pill {
     this.open = false;
   }
 
+  /** Leaves the page (the bridge was turned off). */
+  remove(): void {
+    leave(this.host);
+  }
+
+  /**
+   * Draws `view`. Only when what it shows changed: drawn anew, the open panel would lose the keyboard's place and
+   * the learning box its pinned help, and the status line changes often while a reply is written.
+   */
   render(view: PillView): void {
     this.last = view;
     if (!this.host.isConnected) document.documentElement.append(this.host);
-    this.host.toggleAttribute("data-dark", dark);
+    const key = this.keyOf(view);
+    if (key === this.drawn) return;
+    this.drawn = key;
     const { state, chatOn, notice, site, learn, flow } = view;
     const live = state?.servers.filter((s) => s.status === "ok") ?? [];
     const failed = state?.servers.some((s) => s.status === "error") ?? false;
@@ -460,6 +505,20 @@ export class Pill {
     if (!this.open) this.dodge(view.avoid);
   }
 
+  /** What render() shows of `v`, as text; of the boxes only the one shown. */
+  private keyOf(v: PillView): string {
+    const s = v.state;
+    const head = [this.open, s?.enabled, s?.tools.length, s?.servers.map((x) => x.status), v.chatOn, !!v.notice];
+    const box = this.open
+      ? [s?.servers, v.site]
+      : v.learn
+        ? v.learn
+        : v.notice
+          ? [v.notice.text, v.notice.action?.label]
+          : v.flow && [v.flow.tone, v.flow.text, v.flow.notes, v.flow.actions?.map((a) => a.label)];
+    return JSON.stringify([head, box]);
+  }
+
   /**
    * The boxes open by the button, where pages put their send button. One that would cover the input box or the
    * send button moves: the learning box (the user is to press them while it learns) to the top of the screen; the
@@ -486,11 +545,8 @@ export class Pill {
 
   private noticeBox(n: Notice): HTMLElement {
     const box = h("div", { class: "notice", role: "status" }, h("div", {}, n.text));
-    if (n.action) {
-      const b = h("button", { class: "primary" }, n.action.label);
-      onTrustedClick(b, n.action.run);
-      box.append(h("div", { class: "buttons" }, b));
-    }
+    // a box drawn once stays for views that show the same: the button runs what the last one says
+    if (n.action) box.append(h("div", { class: "buttons" }, this.button(n.action.label, () => this.last.notice?.action?.run(), true)));
     return box;
   }
 
@@ -504,20 +560,18 @@ export class Pill {
     const mark = f.tone === "busy" ? h("span", { class: "spin" }) : h("span", { class: f.tone === "ok" ? "ok" : "warn" }, f.tone === "ok" ? "✓" : "!");
     const box = h("div", { class: `flow ${f.tone}`, role: "status" }, h("div", { class: "line" }, mark, h("span", { class: "text" }, f.text)));
     for (const n of f.notes ?? []) box.append(h("div", { class: "small muted note" }, n));
-    if (f.actions?.length) box.append(h("div", { class: "buttons" }, ...f.actions.map((a) => this.button(a.label, a.run))));
+    if (f.actions?.length) box.append(h("div", { class: "buttons" }, ...f.actions.map((a, i) => this.button(a.label, () => this.last.flow?.actions?.[i]?.run()))));
     return box;
   }
 
   /** The table of what each part is, what to pick for it and what the extension does with it; `role`'s row stands out. */
   private helpTable(role: Role | null): HTMLElement {
-    const head = h("tr", {}, ...["helpRole", "helpWhat", "helpSize", "helpUse"].map((k) => h("th", {}, t(k as "helpRole"))));
+    const head = h("tr", {}, ...(["helpRole", "helpWhat", "helpSize", "helpUse"] as const).map((k) => h("th", {}, t(k))));
     const rows = ROLES.map((r) => {
-      const swatch = h("span", { class: "swatch" });
-      swatch.style.setProperty("--c", ROLE_COLOR[r]);
       return h(
         "tr",
         { class: r === role ? "this" : "", "data-role": r },
-        h("td", {}, swatch, roleName(r)),
+        h("td", {}, swatch(r), roleName(r)),
         h("td", {}, t(`help_${r}_what`)),
         h("td", {}, t(`help_${r}_size`)),
         h("td", {}, t(`help_${r}_use`)),
@@ -526,43 +580,50 @@ export class Pill {
     return h("div", { class: "help", role: "tooltip" }, h("table", {}, h("thead", {}, head), h("tbody", {}, ...rows)));
   }
 
+  /** The learning box in a stack that dodge() moves (the table of parts above it while the results show). */
   private learnBox(box: LearnBox): HTMLElement {
-    const el = h("div", { class: "learn", role: "status" });
-    const stack = h("div", { class: "stack" }, el);
-    if (box.kind === "learning") {
-      const marks = { done: ["✓", "ok"], now: ["●", ""], todo: ["○", "muted"], skip: ["–", "muted"] } as const;
-      const steps = h("ol", { class: "steps" });
-      for (const s of box.view.steps) {
-        const [mark, cls] = marks[s.state];
-        steps.append(
-          h(
-            "li",
-            { class: s.state, "data-step": s.step },
-            h("span", { class: `mark ${cls}` }, mark),
-            h("span", {}, t(`step_${s.step}`)),
-            s.detail ? h("span", { class: "detail" }, s.detail) : null,
-          ),
-        );
-      }
-      el.append(h("div", { class: "title" }, t("learnTitle")), h("div", { class: "small muted" }, t("learnHint")), steps);
-      if (box.view.complete) el.append(h("div", { class: "ok" }, t("learnAllSeen")));
-      el.append(
-        h("div", { class: "buttons" }, this.button(t("learnStop"), () => this.handlers.onLearnStop(), box.view.complete), this.button(t("learnCancel"), () => this.handlers.onLearnCancel())),
+    const parts = box.kind === "learning" ? [this.learningBox(box.view)] : box.kind === "picking" ? [this.pickingBox(box.role, box.current)] : this.resultsBox(box);
+    return h("div", { class: "stack" }, ...parts);
+  }
+
+  /** The steps of the learning, each as far as it got. */
+  private learningBox(view: LearnView): HTMLElement {
+    const marks = { done: ["✓", "ok"], now: ["●", ""], todo: ["○", "muted"], skip: ["–", "muted"] } as const;
+    const steps = h("ol", { class: "steps" });
+    for (const s of view.steps) {
+      const [mark, cls] = marks[s.state];
+      steps.append(
+        h(
+          "li",
+          { class: s.state, "data-step": s.step },
+          h("span", { class: `mark ${cls}` }, mark),
+          h("span", {}, t(`step_${s.step}`)),
+          s.detail ? h("span", { class: "detail" }, s.detail) : null,
+        ),
       );
-      return stack;
     }
-    if (box.kind === "picking") {
-      el.append(
-        h("div", { class: "title" }, t("pickTitle", { role: roleName(box.role) })),
-        h("div", { class: "small" }, t("pickKeys")),
-        h("div", { class: "small" }, h("b", {}, `${t("helpWhat")}: `), t(`help_${box.role}_what`)),
-        h("div", { class: "small" }, h("b", {}, `${t("helpSize")}: `), t(`help_${box.role}_size`)),
-        h("div", { class: "small muted current" }, box.current || t("pickNone")),
-        h("div", { class: "buttons" }, this.button(t("learnCancel"), () => this.handlers.onPickCancel())),
-      );
-      return stack;
-    }
-    // the table above the box while the pointer is on a (?) (or a click keeps it)
+    const el = h("div", { class: "learn", role: "status" }, h("div", { class: "title" }, t("learnTitle")), h("div", { class: "small muted" }, t("learnHint")), steps);
+    if (view.complete) el.append(h("div", { class: "ok" }, t("learnAllSeen")));
+    el.append(h("div", { class: "buttons" }, this.button(t("learnStop"), () => this.handlers.onLearnStop(), view.complete), this.button(t("learnCancel"), () => this.handlers.onLearnCancel())));
+    return el;
+  }
+
+  /** The part `role` is being picked: what it is, and the element under the pointer (`current`). */
+  private pickingBox(role: Role, current: string): HTMLElement {
+    return h(
+      "div",
+      { class: "learn", role: "status" },
+      h("div", { class: "title" }, t("pickTitle", { role: roleName(role) })),
+      h("div", { class: "small" }, t("pickKeys")),
+      h("div", { class: "small" }, h("b", {}, `${t("helpWhat")}: `), t(`help_${role}_what`)),
+      h("div", { class: "small" }, h("b", {}, `${t("helpSize")}: `), t(`help_${role}_size`)),
+      h("div", { class: "small muted current" }, current || t("pickNone")),
+      h("div", { class: "buttons" }, this.button(t("learnCancel"), () => this.handlers.onPickCancel())),
+    );
+  }
+
+  /** What was learned of each part; above it, the table of parts while the pointer is on a (?) (or a click keeps it). */
+  private resultsBox(box: Extract<LearnBox, { kind: "results" }>): HTMLElement[] {
     const help = this.helpTable(null);
     help.hidden = true;
     let pinned: Role | null = null;
@@ -570,13 +631,10 @@ export class Pill {
       help.hidden = role === null;
       for (const tr of help.querySelectorAll("tbody tr")) tr.classList.toggle("this", (tr as HTMLElement).dataset.role === role);
     };
-    stack.prepend(help);
     const marks: Record<Found, [string, string]> = { ok: ["✓", "ok"], unsure: ["?", "warn"], missing: ["✗", "err"] };
     const roles = h("ul", { class: "roles" });
     for (const r of box.roles) {
       const [mark, cls] = marks[r.found];
-      const swatch = h("span", { class: "swatch" });
-      swatch.style.setProperty("--c", ROLE_COLOR[r.role]);
       const q = h("button", { class: "q", "aria-label": t("pickHelp"), title: t("pickHelp") }, "?");
       q.addEventListener("mouseenter", () => showHelp(r.role));
       q.addEventListener("focus", () => showHelp(r.role));
@@ -591,79 +649,84 @@ export class Pill {
           "li",
           { "data-role": r.role, "data-found": r.found },
           h("span", { class: `mark ${cls}` }, mark),
-          h("span", {}, swatch, roleName(r.role)),
+          h("span", {}, swatch(r.role), roleName(r.role)),
           h("span", { class: "row-actions" }, this.button(t("pick"), () => this.handlers.onPick(r.role)), q),
           r.detail ? h("span", { class: "detail" }, r.detail) : null,
           r.note ? h("span", { class: "detail" }, r.note) : null,
         ),
       );
     }
-    el.append(h("div", { class: "title" }, t("resultsTitle")), roles);
+    const el = h("div", { class: "learn", role: "status" }, h("div", { class: "title" }, t("resultsTitle")), roles);
     if (box.message) el.append(h("div", { class: "small warn" }, box.message));
     el.append(h("div", { class: "small muted" }, box.saved ? t("resultsHint") : t("resultsNothing")));
     el.append(h("div", { class: "buttons" }, this.button(t("learnAgain"), () => this.handlers.onLearnStart()), this.button(t("learnClose"), () => this.handlers.onCloseResults(), true)));
-    return stack;
+    return [help, el];
   }
 
   private panel(state: BridgeState | null, chatOn: boolean, site: PillView["site"]): HTMLElement {
-    const panel = h("div", { class: "panel" });
-    if (!state || !state.enabled) panel.append(h("div", {}, t("bridgeOff")));
-    else {
-      const toggle = h("input", { type: "checkbox" });
-      toggle.checked = chatOn;
-      toggle.addEventListener("change", (e) => {
-        if (e.isTrusted) this.handlers.onToggleChat(toggle.checked);
-        else toggle.checked = !toggle.checked;
-      });
-      panel.append(h("label", {}, toggle, t("useInChat")));
-      for (const s of state.servers) {
-        const status = { off: t("statusOff"), ok: t("statusOk"), error: t("statusError"), connecting: t("statusConnecting") }[s.status];
-        const cls = s.status === "ok" ? "ok" : s.status === "error" ? "err" : "muted";
-        panel.append(
-          h(
-            "div",
-            { class: "server" },
-            h("div", {}, h("span", { class: "name" }, s.name), " ", h("span", { class: cls }, status), s.status === "ok" ? ` · ${t("tools", { n: s.toolCount })}` : ""),
-            h("div", { class: "small muted" }, s.url),
-            s.error ? h("div", { class: "small err" }, s.error) : null,
-          ),
-        );
-      }
-      // a server that refused the token runs: starting it is not what helps
-      if (state.servers.some((s) => s.refused)) panel.append(h("div", { class: "small err" }, t("badToken")));
-      else if (!state.servers.some((s) => s.status === "ok")) panel.append(h("div", { class: "small muted" }, t("noServer")));
-    }
+    const panel = h("div", { class: "panel" }, ...(!state || !state.enabled ? [h("div", {}, t("bridgeOff"))] : this.serverParts(state, chatOn)));
     if (this.handlers.generic) panel.append(h("div", { class: "small muted" }, t("genericPage")));
-    if (site) {
-      const learned = site.learned;
-      panel.append(h("div", { class: "small", "data-site": learned ? "learned" : "guessing" }, learned ? t("siteLearned", { date: new Date(learned).toLocaleString() }) : t("siteNotLearned")));
-      const start = () => {
-        this.open = false;
-        this.handlers.onLearnStart();
-      };
-      const show = () => {
-        this.open = false;
-        this.handlers.onShowLearned();
-      };
-      panel.append(
-        h("div", { class: "buttons" }, ...(learned ? [this.button(t("learnShow"), show), this.button(t("learnAgain"), start)] : [this.button(t("learnStart"), start, true)])),
-      );
-    }
-    const refresh = h("button", {}, t("refresh"));
-    onTrustedClick(refresh, () => this.handlers.onRefresh());
-    const settings = h("button", {}, t("settings"));
-    onTrustedClick(settings, () => this.handlers.onSettings());
-    const off = h("button", {}, t("turnOffTab"));
-    onTrustedClick(off, () => this.handlers.onTurnOff());
-    const copy = h("button", {}, t("copyStructure"));
-    onTrustedClick(copy, () => {
+    if (site) panel.append(...this.siteParts(site.learned));
+    const copy = this.button(t("copyStructure"), () => {
       void this.handlers.onCopyStructure().then((ok) => {
         copy.textContent = ok ? `✓ ${t("copied")}` : t("copyFailed");
         setTimeout(() => (copy.textContent = t("copyStructure")), 2500);
       });
     });
-    panel.append(h("div", { class: "buttons" }, refresh, settings, off), h("div", { class: "buttons" }, copy));
+    panel.append(
+      h(
+        "div",
+        { class: "buttons" },
+        this.button(t("refresh"), () => this.handlers.onRefresh()),
+        this.button(t("settings"), () => this.handlers.onSettings()),
+        this.button(t("turnOffTab"), () => this.handlers.onTurnOff()),
+      ),
+      h("div", { class: "buttons" }, copy),
+    );
     return panel;
+  }
+
+  /** The switch of this chat, then each server with its state, and what to do when none answers. */
+  private serverParts(state: BridgeState, chatOn: boolean): HTMLElement[] {
+    const toggle = h("input", { type: "checkbox" });
+    toggle.checked = chatOn;
+    toggle.addEventListener("change", (e) => {
+      if (e.isTrusted) this.handlers.onToggleChat(toggle.checked);
+      else toggle.checked = !toggle.checked;
+    });
+    const parts: HTMLElement[] = [h("label", {}, toggle, t("useInChat"))];
+    for (const s of state.servers) {
+      const { text: status, cls } = statusView(s.status);
+      parts.push(
+        h(
+          "div",
+          { class: "server" },
+          h("div", {}, h("span", { class: "name" }, s.name), " ", h("span", { class: cls }, status), s.status === "ok" ? ` · ${t("tools", { n: s.toolCount })}` : ""),
+          h("div", { class: "small muted" }, s.url),
+          s.error ? h("div", { class: "small err" }, s.error) : null,
+        ),
+      );
+    }
+    // a server that refused the token runs: starting it is not what helps
+    if (state.servers.some((s) => s.refused)) parts.push(h("div", { class: "small err" }, t("badToken")));
+    else if (!state.servers.some((s) => s.status === "ok")) parts.push(h("div", { class: "small muted" }, t("noServer")));
+    return parts;
+  }
+
+  /** On a page other than gemini.google.com: whether the extension learned it (`learned`: when), and the buttons to learn it. */
+  private siteParts(learned: number | null): HTMLElement[] {
+    const start = () => {
+      this.open = false;
+      this.handlers.onLearnStart();
+    };
+    const show = () => {
+      this.open = false;
+      this.handlers.onShowLearned();
+    };
+    return [
+      h("div", { class: "small", "data-site": learned ? "learned" : "guessing" }, learned ? t("siteLearned", { date: new Date(learned).toLocaleString() }) : t("siteNotLearned")),
+      h("div", { class: "buttons" }, ...(learned ? [this.button(t("learnShow"), show), this.button(t("learnAgain"), start)] : [this.button(t("learnStart"), start, true)])),
+    ];
   }
 }
 

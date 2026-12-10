@@ -38,6 +38,15 @@ const CALL_AS_KEY = /["'\u2018\u2019\u201c\u201d]mcp_call["'\u2018\u2019\u201c\u
 
 /** How to write a JSON string: in the instructions, and at the end of each error about JSON that goes back to Gemini. */
 const HOW = "In a JSON string, write each backslash as \\\\, each double quote as \\\", each line break as \\n and each tab as \\t.";
+/** The way around it, at the end of each error about JSON: a text with nothing escaped, after the JSON. */
+const OR_AS_IT_IS = 'Or leave a long text out of the JSON: "<<END" as its value, then its lines as they are after the JSON in the same block, then a line END.';
+
+/**
+ * "<<WORD" as the whole value of an argument: its text is written as it is after the call's JSON, in the same code
+ * block, up to a line that is only WORD (as a here-document of a shell). Nothing in such a text is escaped, so
+ * nothing in it can break the JSON.
+ */
+const AS_IT_IS = /^<<\s*(['"]?)([A-Za-z_][A-Za-z0-9_]*)\1$/;
 
 /** The heading of the tool list in the instructions; the chip counts the lines after it. */
 export const TOOLS_HEADING = "Tools you can request:";
@@ -90,6 +99,11 @@ export function buildInstructions(tools: ToolInfo[], notes: string[] = [], maxCh
     "Rules:",
     `- One request per code block. Several blocks in one reply are run in order, at most ${MAX_CALLS_PER_REPLY} per reply: blocks after the ${MAX_CALLS_PER_REPLY}th are not run (each gets an error back), so put the rest in your next reply.`,
     "- After your request blocks, end your reply and wait for the result. Never guess or invent results.",
+    "- Every round (your requests, then my helper's results) makes me wait: finish the task in as few rounds as you can.",
+    "  Put every request you can already write into the same reply. The requests of one reply run in order, and each sees what the ones before it did: write a change and the command that checks it in one reply.",
+    "  One command that does several steps (commands joined with &&, a loop, a short script in a here-document) beats several requests, and several requests beat several rounds.",
+    "  Look only as much as the task needs, and look widely at once: one command can list a folder and show the start of each file (ls -R; head -n 20 FILES).",
+    "  Do not ask me before you do what I asked, and do not stop half-way to tell me: go on until the task is done and checked, then answer once.",
     `- Results come back in a message that starts with "${MARK.results}". Then continue: request more, or answer me.`,
     `- One results message holds at most ${maxChars.toLocaleString("en-US")} characters, shared by the results in it. A result longer than its share is cut in the middle: ` +
       `its start and its end stay, and a line "${CUT_MARK} N characters cut from the middle ...]" stands for what is missing. ` +
@@ -103,6 +117,8 @@ export function buildInstructions(tools: ToolInfo[], notes: string[] = [], maxCh
     `  And the two lines print("hi") and x = 1 are one string: "print(\\"hi\\")\\nx = 1".`,
     "  Each backslash in the value is doubled once, whatever it means there: the Windows path D:\\logs\\app.log is written \"D:\\\\logs\\\\app.log\", not \"D:\\\\\\\\logs\\\\\\\\app.log\".",
     "  A text with escapes of its own (JSON, code) keeps them, each backslash doubled and each double quote escaped: the file text {\"re\": \"\\\\d+\", \"msg\": \"a\\nb\", \"q\": \"say \\\"x\\\"\"} is written \"{\\\"re\\\": \\\"\\\\\\\\d+\\\", \\\"msg\\\": \\\"a\\\\nb\\\", \\\"q\\\": \\\"say \\\\\\\"x\\\\\\\"\\\"}\".",
+    "  A single quote is written as it is: \\x27 and \\' are not JSON, and JSON.parse stops there.",
+    ...asItIs(tools),
     "- An argument that holds a command line takes only the syntax of that shell, as typed in a terminal: never Python or the code of another language as commands. " +
       "To run such code, save it to a file first (with a here-document in the command line, or a tool that writes files), then run that file: both can go in one command.",
     "- If a request returns an error, fix the arguments and try again, or tell me what went wrong.",
@@ -135,6 +151,35 @@ function example(tools: ToolInfo[]): string[] {
     `- Me: "${MARK.results}" with the output, for example "#1 ${t.name} → ok" and a few lines.`,
     "- You: the answer, from that output.",
     "",
+  ];
+}
+
+/**
+ * How to write a text as it is, after the JSON, with an example of a tool there is: the text of a file or a script
+ * is what breaks the JSON most (a quote or a backslash escaped wrongly, or twice).
+ */
+function asItIs(tools: ToolInfo[]): string[] {
+  const takes = (name: string) => tools.find((t) => typeOf(t.inputSchema?.properties?.[name]) === "string");
+  const command = takes("command");
+  const tool = command ?? takes("content");
+  const arg = command ? "command" : tool ? "content" : "ARGUMENT";
+  const others = (tool?.inputSchema?.required ?? []).filter((k) => k !== arg).map((k) => [k, k === "path" ? "hello.py" : "..."]);
+  const args = [...others, [arg, "<<END"]].map(([k, v]) => `${JSON.stringify(k)}: ${JSON.stringify(v)}`).join(", ");
+  const lines = command
+    ? ["grep -n 'say \"hi\"' notes.txt", "sed -n '1,5p' \"my file.txt\" | tr -d '\\r'"]
+    : ["print('hi, \"you\"')", "print(\"a\\tb\")"];
+  return [
+    "- A string argument of several lines, or with quotes or backslashes (the text of a file, code, a script, a long command), is best written as it is: " +
+      'its value in the JSON is "<<END" (or another word), and its lines follow the JSON in the same code block, as they are, up to a line that is only that word. ' +
+      "Nothing in them is escaped: the tool gets what you write, without the line break before the end word. " +
+      "Several such arguments: their texts one after the other, each with its end word, in the order of the arguments. " +
+      "A text with a line that starts with ``` cannot be written so (that line would end the code block): put it in the JSON string.",
+    "  For example:",
+    "```json",
+    `{"${CALL_KEY}": {"tool": "${tool?.name ?? "TOOL_NAME"}", "arguments": {${args}}}}`,
+    ...lines,
+    "END",
+    "```",
   ];
 }
 
@@ -208,7 +253,7 @@ export interface ParseProblem {
   error: string;
 }
 
-interface ParseResult {
+export interface ParseResult {
   calls: ParsedCall[];
   problems: ParseProblem[];
 }
@@ -222,6 +267,20 @@ export function parseCalls(blocks: string[], text = ""): ParseResult {
   for (const block of blocks) if (looksLikeCall(block)) readCalls(block, result, true);
   if (!result.calls.length && !result.problems.length && looksLikeCall(text)) readCalls(text, result, false);
   return result;
+}
+
+/** The texts of the code blocks read last, with what parseCalls made of them (none of its callers changes that). */
+const blockCalls = new Map<string, ParseResult>();
+
+/** parseCalls of one code block: a block is read at every tick while its reply settles, and again for its card. */
+export function parseBlock(text: string): ParseResult {
+  let r = blockCalls.get(text);
+  if (!r) {
+    if (blockCalls.size >= 16) blockCalls.clear();
+    r = parseCalls([text]);
+    blockCalls.set(text, r);
+  }
+  return r;
 }
 
 /**
@@ -249,14 +308,74 @@ function readCalls(text: string, result: ParseResult, inBlock: boolean): void {
     } catch (e) {
       // the AI is shown where JSON.parse stopped (Chrome's message says "at position N"), not only the start of the call
       const at = Number(/at position (\d+)/.exec(errorText(e))?.[1]);
-      result.problems.push({ snippet: Number.isInteger(at) ? around(source, at) : shorten(source), error: `JSON.parse cannot read the call: ${errorText(e)}. ${HOW}` });
+      result.problems.push({ snippet: Number.isInteger(at) ? around(source, at) : shorten(source), error: `JSON.parse cannot read the call: ${errorText(e)}. ${HOW} ${OR_AS_IT_IS}` });
       return;
     }
     const call = toCall(value[CALL_KEY]);
-    if (typeof call === "string") result.problems.push({ snippet: shorten(source), error: call });
-    else result.calls.push(call);
     next = end + 1;
+    if (typeof call === "string") {
+      result.problems.push({ snippet: shorten(source), error: call });
+      continue;
+    }
+    const after = textsAfter(call, text, next, inBlock);
+    if (typeof after === "string") {
+      // what follows is the text meant for the call, not calls of its own
+      result.problems.push({ snippet: shorten(source), error: after });
+      return;
+    }
+    result.calls.push(call);
+    next = after;
   }
+}
+
+/** Where the line that holds `i` ends: the index after its line break, or the end of the text. */
+function lineAfter(text: string, i: number): number {
+  const e = text.indexOf("\n", i);
+  return e < 0 ? text.length : e + 1;
+}
+
+/** Where the first line from `from` on that is only `word` (spaces around it aside) starts; -1 when none is. */
+function lineOf(text: string, from: number, word: string): number {
+  for (let i = from; i < text.length; i = lineAfter(text, i)) {
+    const e = text.indexOf("\n", i);
+    if (text.slice(i, e < 0 ? text.length : e).trim() === word) return i;
+  }
+  return -1;
+}
+
+/** A here-document of the shell that ends a string argument, its lines not in the string. */
+const SHELL_HERE = /<<-?\s*(['"]?)([A-Za-z_][A-Za-z0-9_]*)\1\s*$/;
+
+/**
+ * Puts the texts written as they are after the call's JSON (from `from` on, in a code block) into its arguments:
+ * one for each argument whose value is "<<WORD", in their order. Returns where the call ends, or what is wrong.
+ */
+function textsAfter(call: ParsedCall, text: string, from: number, inBlock: boolean): number | string {
+  const wanted: { key: string; word: string }[] = [];
+  for (const [key, v] of Object.entries(call.arguments)) {
+    const m = typeof v === "string" ? AS_IT_IS.exec(v.trim()) : null;
+    if (m) wanted.push({ key, word: m[2] });
+  }
+  if (!wanted.length) {
+    // the lines of the shell's here-document after the JSON: the command would run without them
+    for (const [key, v] of Object.entries(call.arguments)) {
+      const m = typeof v === "string" ? SHELL_HERE.exec(v) : null;
+      if (m && lineOf(text, lineAfter(text, from), m[2]) >= 0)
+        return `"${key}" ends with a here-document (<<${m[2]}) whose lines are after the JSON, not in the string: the tool would get none of them. Write the whole value after the JSON instead: "${key}": "<<END", then its lines as they are (the here-document too), then a line END.`;
+    }
+    return from;
+  }
+  const first = `"${wanted[0].key}" (<<${wanted[0].word})`;
+  if (!inBlock) return `The text of ${first} goes after the JSON in the same code block: write the request in a code block.`;
+  let at = lineAfter(text, from);
+  if (text.slice(from, at).trim()) return `The JSON of the request must end its line: the text of ${first} starts on the line after it.`;
+  for (const { key, word } of wanted) {
+    const end = lineOf(text, at, word);
+    if (end < 0) return `The text of "${key}" (<<${word}) has no line ${word} after it in the code block: end it with a line that is only ${word}.`;
+    call.arguments[key] = text.slice(at, end).replace(/\n$/, "");
+    at = lineAfter(text, end);
+  }
+  return at;
 }
 
 /** Accepts the shape asked for and the near misses Gemini produces: "name" for "tool", "args" for "arguments", arguments as a JSON string. */
@@ -275,7 +394,7 @@ function toCall(v: unknown): ParsedCall | string {
   if (!isRecord(args)) return `"arguments" of ${tool} must be a JSON object.`;
   const at = backspaceIn(args, "");
   if (at !== undefined)
-    return `"${at}" holds a backspace or a form feed: \\b and \\f in a JSON string are those characters. For a backslash and the letter (\\b of a regex), write \\\\b. ${HOW}`;
+    return `"${at}" holds a backspace or a form feed: \\b and \\f in a JSON string are those characters. For a backslash and the letter (\\b of a regex), write \\\\b. ${HOW} ${OR_AS_IT_IS}`;
   return { tool: tool.trim(), arguments: args };
 }
 
@@ -475,9 +594,15 @@ export function instructionsEndLine(lines: string[], start: number): number {
   return -1;
 }
 
+/**
+ * The list of the files in the working folder that local-mcp-bridge-server sends (its line that begins with this,
+ * and the "- " lines after it): it changes with each file made or deleted, which is no change of the tools.
+ */
+const FILE_LIST = /(?:^|\n)Files in the working folder now\b.*(?:\n- .*)*/g;
+
 /** A stable short hash of the tool list, to notice when it changed since the instructions were given. */
 export function toolsHash(tools: ToolInfo[], notes: string[] = []): string {
-  const s = JSON.stringify([tools.map((t) => [t.name, t.description ?? "", t.inputSchema ?? {}]), notes]);
+  const s = JSON.stringify([tools.map((t) => [t.name, t.description ?? "", t.inputSchema ?? {}]), notes.map((n) => n.replace(FILE_LIST, ""))]);
   let h = 0x811c9dc5;
   for (let i = 0; i < s.length; i++) {
     h ^= s.charCodeAt(i);

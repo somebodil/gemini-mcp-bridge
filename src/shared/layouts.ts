@@ -35,13 +35,23 @@ export interface Layout {
 
 export const LAYOUTS_KEY = "layouts";
 
-export async function loadLayouts(): Promise<Record<string, Layout>> {
-  const all = ((await chrome.storage.local.get(LAYOUTS_KEY))[LAYOUTS_KEY] ?? {}) as Record<string, Layout>;
+/** The layouts as stored, of every version. */
+async function storedLayouts(): Promise<Record<string, Layout>> {
+  return ((await chrome.storage.local.get(LAYOUTS_KEY))[LAYOUTS_KEY] ?? {}) as Record<string, Layout>;
+}
+
+/** The layouts of `stored` (what storage holds under LAYOUTS_KEY) that this version reads. */
+export function validLayouts(stored: unknown): Record<string, Layout> {
+  const all = (stored ?? {}) as Record<string, Layout>;
   return Object.fromEntries(Object.entries(all).filter(([, l]) => l?.v === 1));
 }
 
+export async function loadLayouts(): Promise<Record<string, Layout>> {
+  return validLayouts(await storedLayouts());
+}
+
 export async function storeLayout(site: string, layout: Layout | null): Promise<void> {
-  const all = ((await chrome.storage.local.get(LAYOUTS_KEY))[LAYOUTS_KEY] ?? {}) as Record<string, Layout>;
+  const all = await storedLayouts();
   if (layout) all[site] = layout;
   else delete all[site];
   await chrome.storage.local.set({ [LAYOUTS_KEY]: all });

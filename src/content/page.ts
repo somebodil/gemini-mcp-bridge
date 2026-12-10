@@ -123,6 +123,12 @@ export function dbg(...args: unknown[]): void {
 /** The extension's own elements (cards, the status button): never part of the page's content. */
 export const isOurs = (el: Element) => el.localName.startsWith("gmb-");
 
+/** An event of the extension's own elements (the status button, a card): not the page's. */
+export const fromOurs = (e: Event) => e.composedPath().some((n) => n instanceof Element && isOurs(n));
+
+/** Enter by itself, not while an input method composes (Shift+Enter is a new line). */
+export const plainEnter = (e: KeyboardEvent) => e.key === "Enter" && !e.shiftKey && !e.isComposing && e.keyCode !== 229;
+
 /** The browser's elements a page may attach a shadow root to; the others keep the browser's own to themselves. */
 const HOSTS = new Set(["article", "aside", "blockquote", "body", "div", "footer", "h1", "h2", "h3", "h4", "h5", "h6", "header", "main", "nav", "p", "section", "span"]);
 /** Elements of the browser's that hold no shadow root: a page attaches one right after making the element, if at all. */
@@ -236,15 +242,20 @@ export function* treesUnder(root: Element | ShadowRoot): Generator<Element | Sha
   }
 }
 
+const deepTargets = new WeakMap<Event, Element | null>();
+
 /**
  * The element an event really started at. Events coming out of a closed shadow root name only its host; the
  * focus (for keys) or the point (for clicks) leads into it.
  */
 export function deepTarget(e: Event): Element | null {
+  // the handlers of one click ask up to eight times, and in a closed shadow root each answer reads the box of every
+  // element there: worked out once per event (nothing on the page changes while it is handed around)
+  const known = deepTargets.get(e);
+  if (known !== undefined) return known;
   const first = e.composedPath()[0];
-  if (!(first instanceof Element)) return null;
-  let el: Element = first;
-  for (let i = 0; i < 20; i++) {
+  let el: Element | null = first instanceof Element ? first : null;
+  for (let i = 0; el && i < 20; i++) {
     const sr = el.shadowRoot ? null : shadowOf(el);
     if (!sr) break;
     let inner: Element | null = e instanceof MouseEvent ? sr.elementFromPoint(e.clientX, e.clientY) : sr.activeElement;
@@ -252,6 +263,7 @@ export function deepTarget(e: Event): Element | null {
     if (!inner || inner === el) break;
     el = inner;
   }
+  deepTargets.set(e, el);
   return el;
 }
 
@@ -340,14 +352,17 @@ export function typeText(ed: HTMLElement, text: string): boolean {
 export const SEND = /(^|[^a-z])(send|submit)([^a-z]|$)|보내기|전송|제출/i;
 export const STOP = /(^|[^a-z])stop([^a-z]|$)|중지|정지|중단/i;
 
+/** Where a button's name is, besides its text. */
+const NAME_ATTRIBUTES = ["aria-label", "title", "data-test-id", "data-testid", "mattooltip", "icon"];
+
 /** A button, or what a page uses as one. */
-export const isButtonish = (el: Element) => el.localName === "button" || el.getAttribute("role") === "button" || /-button$/.test(el.localName);
+export const isButtonish = (el: Element) => el.localName === "button" || el.localName.endsWith("-button") || el.getAttribute("role") === "button";
 
 /** What a button is called: its label, its tooltip, its test id, its icon's name; and those of a button around it. */
 export function nameOf(el: Element): string {
   const parts: string[] = [];
   const add = (e: Element) => {
-    for (const a of ["aria-label", "title", "data-test-id", "data-testid", "mattooltip", "icon"]) {
+    for (const a of NAME_ATTRIBUTES) {
       const v = e.getAttribute(a);
       if (v) parts.push(v);
     }

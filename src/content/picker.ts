@@ -4,20 +4,18 @@
 // same layer, a click or Enter picks, Esc cancels. The wheel still scrolls what is under the pointer.
 
 import { SHADOW_MODE } from "../shared/dom.ts";
+import { roleName } from "../shared/i18n.ts";
 import type { Role } from "./layout.ts";
-import { ROLE_COLOR, roleName } from "./overlay.ts";
+import { drawBox, newBox, offScreen, TAG_CSS } from "./overlay.ts";
 import { deepElements, elementAtByBox, isOurs, parentOf, shadowOf, short } from "./page.ts";
 import { timed } from "./perf.ts";
 
 const SHEET = new CSSStyleSheet();
-SHEET.replaceSync(`
+SHEET.replaceSync(`${TAG_CSS}
 :host { all: initial; position: fixed; inset: 0; z-index: 2147482998; cursor: crosshair; }
 .box { position: fixed; box-sizing: border-box; border: 2px solid var(--c); background: color-mix(in srgb, var(--c) 12%, transparent);
   border-radius: 3px; pointer-events: none; }
-.tag { position: absolute; left: -2px; top: -20px; padding: 1px 6px; border-radius: 4px 4px 4px 0; background: var(--c); color: #fff;
-  font: 600 11px/16px system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans KR", sans-serif; white-space: nowrap; max-width: 60vw;
-  overflow: hidden; text-overflow: ellipsis; }
-.box.low .tag { top: auto; bottom: -20px; border-radius: 0 4px 4px 4px; }
+.tag { max-width: 60vw; overflow: hidden; text-overflow: ellipsis; }
 `);
 
 /** The innermost element of the page at a point, through shadow roots (closed ones by the boxes), the extension's own left out. */
@@ -141,7 +139,7 @@ export class Picker {
         this.inner = [];
         const r = side.getBoundingClientRect();
         // out of sight (an earlier message): the page scrolls to it, and the outline follows the scroll
-        if (r.bottom < 0 || r.top > innerHeight || r.right < 0 || r.left > innerWidth) side.scrollIntoView({ block: "nearest", inline: "nearest" });
+        if (offScreen(r)) side.scrollIntoView({ block: "nearest", inline: "nearest" });
         this.select(side);
       }
     } else return;
@@ -162,14 +160,8 @@ export class Picker {
       return;
     }
     const r = el.getBoundingClientRect();
-    const box = document.createElement("div");
-    box.className = r.top < 22 ? "box low" : "box";
-    box.style.cssText = `--c:${ROLE_COLOR[this.role]};left:${r.left}px;top:${r.top}px;width:${r.width}px;height:${r.height}px`;
-    const tag = document.createElement("span");
-    tag.className = "tag";
-    tag.textContent = `${roleName(this.role)} · ${short(el)}`;
-    box.append(tag);
-    this.root.replaceChildren(box);
+    const box = (this.root.firstElementChild as HTMLElement | null) ?? this.root.appendChild(newBox());
+    drawBox(box, r, this.role, `${roleName(this.role)} · ${short(el)}`, r.top < 22 ? "box low" : "box");
   }
 
   private finish(el: Element | null): void {

@@ -228,6 +228,20 @@ describe("with a mock Gemini", () => {
     });
   });
 
+  it("takes a text written as it is after the JSON, exactly as the code block shows it", async () => {
+    await h.setSettings(auto("write_file"));
+    const path = `${h.dir}/as-it-is.py`;
+    const code = "print('it\\'s', \"a\\tb\")\n\tpath = r\"C:\\new\\table\"\nprint(f'{x!r:>10}')";
+    const reply = `Writing it.\n\`\`\`json\n{"mcp_call": {"tool": "write_file", "arguments": {"path": ${JSON.stringify(path)}, "content": "<<END"}}}\n${code}\nEND\n\`\`\``;
+    await withMock([reply, "Done."], async ({ page, errors }) => {
+      await say(page, "write");
+      await waitSent(page, 2);
+      assert.match((await sent(page))[1], /#1 write_file → ok/);
+      assert.equal(readFileSync(path, "utf8"), code);
+      assert.deepEqual(errors, []);
+    });
+  });
+
   it("answers a call written with single quotes with JSON.parse's error instead of passing over it, and the call written again runs", async () => {
     await h.setSettings(auto("list_directory"));
     const single = `Let me check.\n\`\`\`json\n{'mcp_call': {'tool': 'list_directory', 'arguments': {'path': '${h.dir}'}}}\n\`\`\``;

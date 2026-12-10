@@ -162,6 +162,24 @@ describe("protocol details", () => {
     }
   });
 
+  it("keeps of each tool only what the extension uses: its name, description, schema and whether it only reads", async () => {
+    const s = await rawServer((m, res) => {
+      res.writeHead(200, { "content-type": "application/json" });
+      const big = { type: "object", properties: { lines: { type: "array", items: { type: "string" } } } };
+      const tools = [
+        { name: "read", title: "Read", description: "Reads.", inputSchema: { type: "object" }, outputSchema: big, icons: [{ src: "x.png" }], annotations: { readOnlyHint: true, title: "Read" }, _meta: { a: 1 } },
+        { name: "bare", annotations: { destructiveHint: true } },
+      ];
+      res.end(JSON.stringify({ jsonrpc: "2.0", id: m.id, result: { tools } }));
+    });
+    try {
+      const c = new McpClient({ url: s.url });
+      assert.deepEqual(await c.listTools(), [{ name: "read", description: "Reads.", inputSchema: { type: "object" }, annotations: { readOnlyHint: true } }, { name: "bare" }]);
+    } finally {
+      s.close();
+    }
+  });
+
   it("writes every error status to the console, with what the server said, and skips events without data", async (t) => {
     const errors = t.mock.method(console, "error", () => undefined);
     const s = await rawServer((m, res) => {

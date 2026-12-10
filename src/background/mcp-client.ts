@@ -59,6 +59,20 @@ interface McpClientOptions {
   fetch?: typeof fetch;
 }
 
+/**
+ * What the extension uses of a tool. A server may say more of its tools (output schemas, icons, titles): every page
+ * would get that with the state, for nothing.
+ */
+function toolInfo(t: ToolInfo): ToolInfo {
+  const readOnly = t.annotations?.readOnlyHint;
+  return {
+    name: t.name,
+    ...(t.description === undefined ? {} : { description: t.description }),
+    ...(t.inputSchema === undefined ? {} : { inputSchema: t.inputSchema }),
+    ...(readOnly === undefined ? {} : { annotations: { readOnlyHint: readOnly } }),
+  };
+}
+
 export class McpClient {
   private readonly url: string;
   private readonly headers: Record<string, string>;
@@ -107,7 +121,7 @@ export class McpClient {
         tools?: ToolInfo[];
         nextCursor?: string;
       };
-      tools.push(...(r?.tools ?? []));
+      for (const t of r?.tools ?? []) tools.push(toolInfo(t));
       cursor = r?.nextCursor;
       if (!cursor) break;
     }

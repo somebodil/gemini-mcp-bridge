@@ -3,7 +3,7 @@
 import { DEFAULT_POLICY, type ExposedTool, type Policy } from "./config.ts";
 import type { ToolInfo } from "./protocol.ts";
 
-export interface ServerTools {
+interface ServerTools {
   id: string;
   name: string;
   tools: ToolInfo[];
@@ -21,7 +21,7 @@ export function exposeTools(servers: ServerTools[], policies: Record<string, Pol
   for (const s of servers) {
     for (const t of s.tools) {
       const name = (count.get(t.name) ?? 0) > 1 ? `${s.name}__${t.name}` : t.name;
-      const tool: ExposedTool = { ...t, name, original: t.name, serverId: s.id, policy: (Object.hasOwn(policies, name) ? policies[name] : undefined) ?? DEFAULT_POLICY };
+      const tool: ExposedTool = { ...t, name, original: t.name, serverId: s.id, policy: policyOf(policies, name) };
       (tool.policy === "off" ? hidden : visible).push(tool);
     }
   }
@@ -37,6 +37,11 @@ export function noSuchTool(name: string, available: string[]): string {
 /** A value the record holds itself: a tool may be named "toString" or "constructor", which every object inherits. */
 export function own<T>(record: Record<string, T>, key: string): T | undefined {
   return Object.hasOwn(record, key) ? record[key] : undefined;
+}
+
+/** How a tool runs by the settings: its own policy, else DEFAULT_POLICY. */
+export function policyOf(policies: Record<string, Policy>, tool: string): Policy {
+  return own(policies, tool) ?? DEFAULT_POLICY;
 }
 
 /** "Always allow" pressed on a card: the tool is "Auto" from now on. An "Off" tool stays off: it was turned off after its card showed. */

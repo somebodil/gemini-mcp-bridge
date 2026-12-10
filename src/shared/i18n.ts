@@ -1,5 +1,8 @@
 // The words the extension shows, in English and Korean. Chrome's language picks one; English otherwise.
 
+import type { ServerState } from "./config.ts";
+import type { Role } from "./layouts.ts";
+
 
 const en = {
   tools: "{n} tools",
@@ -159,7 +162,6 @@ const en = {
   optAuto: "Auto",
   optOff: "Off",
   optNoTools: "No tools: connect a server first.",
-  // what Chrome says of a pattern that is not a regular expression (shown as it is in English)
   optBehavior: "Behavior",
   optAutoSend: "Send tool results to Gemini by itself",
   optMaxChars: "Characters of tool output per message",
@@ -188,7 +190,7 @@ const en = {
   optDelete: "Delete",
 } as const;
 
-export type Key = keyof typeof en;
+type Key = keyof typeof en;
 
 const ko: Record<Key, string> = {
   tools: "도구 {n}개",
@@ -387,4 +389,11 @@ export function t(key: Key, subs: Record<string, string | number> = {}): string 
   return dict[key].replace(/\{(\w+)\}/g, (_, k: string) => String(subs[k] ?? ""));
 }
 
-/** The name of an AI, as the panel and the options page show it. */
+/** A server's state in a word, and the class it is shown in (the status panel and the options page). */
+export function statusView(status: ServerState["status"]): { text: string; cls: "ok" | "err" | "muted" } {
+  const text = t(status === "ok" ? "statusOk" : status === "error" ? "statusError" : status === "off" ? "statusOff" : "statusConnecting");
+  return { text, cls: status === "ok" ? "ok" : status === "error" ? "err" : "muted" };
+}
+
+/** The name of a part of a chat page, as the learning box, the outlines and the options page show it. */
+export const roleName = (role: Role): string => t(`role_${role}`);

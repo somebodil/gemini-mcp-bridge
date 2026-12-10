@@ -26,7 +26,7 @@ import {
   type Locator,
   type Role,
 } from "./layout.ts";
-import { buttonOf, composerOf, deepElements, deepTarget, editableOf, isButtonish, isOurs, parentOf, selectAllIn, SEND, shadowOf, short, STOP, typeText, valueOf } from "./page.ts";
+import { buttonOf, composerOf, deepElements, deepTarget, editableOf, fromOurs, isButtonish, isOurs, parentOf, plainEnter, selectAllIn, SEND, shadowOf, short, STOP, typeText, valueOf } from "./page.ts";
 import { timed } from "./perf.ts";
 
 const TICK_MS = 300;
@@ -188,12 +188,8 @@ export class Learner {
   // -------------------------------------------------------------------------------------------------------
   // The user's steps
 
-  private ours(e: Event): boolean {
-    return e.composedPath().some((n) => n instanceof Element && isOurs(n));
-  }
-
   private readonly onFocus = timed("learn.focusin", (e: FocusEvent) => {
-    if (!e.isTrusted || this.sent || this.attempt || this.ours(e)) return;
+    if (!e.isTrusted || this.sent || this.attempt || fromOurs(e)) return;
     const ed = editableOf(deepTarget(e));
     if (ed) setTimeout(() => this.useInput(ed), 0);
   });
@@ -232,7 +228,7 @@ export class Learner {
   }
 
   private readonly onClick = timed("learn.click", (e: MouseEvent) => {
-    if (!e.isTrusted || this.sent || this.ours(e)) return;
+    if (!e.isTrusted || this.sent || fromOurs(e)) return;
     const ed = editableOf(deepTarget(e));
     if (ed) {
       if (!this.input) this.useInput(ed);
@@ -246,7 +242,7 @@ export class Learner {
   });
 
   private readonly onKey = timed("learn.keydown", (e: KeyboardEvent) => {
-    if (!e.isTrusted || e.key !== "Enter" || e.shiftKey || e.isComposing || e.keyCode === 229 || this.sent) return;
+    if (!e.isTrusted || !plainEnter(e) || this.sent) return;
     const ed = editableOf(deepTarget(e));
     if (!ed || ed !== this.inputNow() || !this.holdsMessage()) return;
     this.attempt = { at: Date.now(), button: null, before: this.sample().looks, mod: e.ctrlKey || e.metaKey };

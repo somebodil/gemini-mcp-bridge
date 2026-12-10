@@ -17,7 +17,7 @@
 // the user's message that holds the end of what went out; only the code blocks in it count. Where the learned
 // elements are not on the page (the page changed), it guesses as above.
 
-import { CALL_KEY, looksLikeCall, MARK, parseCalls } from "../shared/protocol.ts";
+import { CALL_KEY, looksLikeCall, MARK, parseBlock } from "../shared/protocol.ts";
 import { problem } from "../shared/report.ts";
 import { busyNow, contains, deepText, findAll, letters, matchesPattern, resolve, textNodesIn, textNodesWith, type Layout } from "./layout.ts";
 import {
@@ -115,6 +115,18 @@ function pageText(): string {
     .join(" ");
 }
 
+let pageLettersOf: { text: string; letters: string } | null = null;
+
+/**
+ * letters() of the page's text, kept while that text stays the same: on a long conversation it takes milliseconds,
+ * and after the address changed it is asked at each tick for seconds (sameConversation).
+ */
+function pageLetters(): string {
+  const text = pageText();
+  if (pageLettersOf?.text !== text) pageLettersOf = { text, letters: letters(text) };
+  return pageLettersOf.letters;
+}
+
 /** Where text is not a message: the page's code, and its menus (a chat list names chats by their first message). */
 const NOT_MESSAGES = "script, style, noscript, template, title, nav, aside, a, [role=navigation], [role=menu], [role=listbox]";
 /** Text in a message of the conversation: not in NOT_MESSAGES (looked for up to the shadow root it is in). */
@@ -123,7 +135,7 @@ function inMessage(n: Node): boolean {
 }
 
 /** The calls a block holds, as one string to compare. */
-const callsOf = (text: string) => JSON.stringify(parseCalls([text]).calls.map((c) => [c.tool, c.arguments]));
+const callsOf = (text: string) => JSON.stringify(parseBlock(text).calls.map((c) => [c.tool, c.arguments]));
 
 /**
  * Where the buttons of the input box are: the box around it with its buttons, and a strip above it (a stop button
@@ -192,29 +204,42 @@ function hidden(el: Element): boolean {
   return !el.checkVisibility({ opacityProperty: true, visibilityProperty: true });
 }
 
-/** The text of a code block; of a call, as copying it gives (no Copy button, no line numbers). */
+/** A call block's text as copying it gives, kept while what the block shows stays the same. */
+const callTexts = new WeakMap<Element, { raw: string; text: string }>();
+
+/**
+ * The text of a code block; of a call, as copying it gives (no Copy button, no line numbers). Every call block
+ * on the page is read at each tick while a reply is awaited: one is worked out again only when it changed.
+ */
 function blockText(el: Element, text = deepText(el)): string {
-  return looksLikeCall(text) ? codeText(el) : text;
+  if (!looksLikeCall(text)) return text;
+  const known = callTexts.get(el);
+  if (known?.raw === text) return known.text;
+  const code = codeText(el);
+  callTexts.set(el, { raw: text, text: code });
+  return code;
 }
 
 /**
  * Code blocks in document order, of the whole page or under `root`: <pre>, and <code> of more than one line
- * outside one. Where none holds a call but a call is there: the monospace boxes around it (a page that draws
- * code blocks without <pre> and <code>).
+ * outside one (scan() and the walk below never go into a <pre>). Where none holds a call but a call is there: the
+ * monospace boxes around it (a page that draws code blocks without <pre> and <code>).
  */
 function codeBlocks(root?: Element): Block[] {
   const top = root ?? document.body ?? document.documentElement;
   const out: Block[] = [];
+  let calls = false;
   const take = (el: Element) => {
-    if (el.localName === "code" && el.closest("pre")) return;
     const text = el.textContent ?? "";
     if (el.localName === "code" && !text.includes("\n")) return;
-    if (looksLikeCall(text) && hidden(el)) return;
+    const call = looksLikeCall(text);
+    if (call && hidden(el)) return;
+    calls ||= call;
     out.push({ el: el as HTMLElement, text: blockText(el, text) });
   };
   if (!root) for (const el of scan().code) take(el);
   else for (const el of deepElements(root, undefined, (e) => e.localName === "pre")) if (el.localName === "pre" || el.localName === "code") take(el);
-  if (out.some((b) => looksLikeCall(b.text))) return out;
+  if (calls) return out;
   const boxes = new Set<Element>();
   for (const n of root ? textNodesWith(root, CALL_KEY) : textNodesIn(scan().trees, CALL_KEY)) {
     let box: Element | null = null;
@@ -319,10 +344,20 @@ export class GenericPage implements Page {
     return this.prog;
   }
 
+  /** The send button inputArea() found last, for its input box: looked for again when either left the page. */
+  private areaSend: { ed: HTMLElement; send: Element } | null = null;
+
   inputArea(): Element[] {
     const ed = this.editor();
     if (!ed) return [];
-    const send = resolve(this.layout?.send) ?? buttonNear(ed, SEND, STOP);
+    let send = resolve(this.layout?.send);
+    if (!send) {
+      // the boxes of the status button ask for it at each draw, the picker's at each move of the pointer: a
+      // search of its own goes through much of the page
+      const last = this.areaSend;
+      send = last?.ed === ed && last.send.isConnected ? last.send : buttonNear(ed, SEND, STOP);
+      this.areaSend = send ? { ed, send } : null;
+    }
     return send ? [ed, send] : [ed];
   }
 
@@ -443,7 +478,7 @@ export class GenericPage implements Page {
     const e = this.expecting;
     if (!e) return false;
     if (this.layout?.mine) return this.turns().some((x) => x.mine && !e.mineBefore.has(x.el) && letters(deepText(x.el)).includes(this.lastTail));
-    return count(letters(pageText()), this.lastTail) > e.tailCount;
+    return count(pageLetters(), this.lastTail) > e.tailCount;
   }
 
   isSendKey(e: KeyboardEvent): boolean {
@@ -514,7 +549,7 @@ export class GenericPage implements Page {
   sameConversation(): boolean {
     const known = this.tails.filter((t) => t.length >= 8);
     if (!known.length) return false;
-    const text = letters(pageText());
+    const text = pageLetters();
     return known.some((t) => text.includes(t));
   }
 
@@ -545,7 +580,7 @@ export class GenericPage implements Page {
       mineBefore: new WeakSet(mine),
       mineCount: mine.length,
       end,
-      tailCount: this.layout?.mine ? 0 : count(letters(pageText()), this.lastTail),
+      tailCount: this.layout?.mine ? 0 : count(pageLetters(), this.lastTail),
       away: 0,
     };
     this.latest = { sig: "", since: Date.now() };
@@ -601,7 +636,11 @@ export class GenericPage implements Page {
   private baseline(): Pick<Expect, "before" | "last"> {
     const before = new Map<string, number>();
     const all = codeBlocks();
-    for (const b of all) if (looksLikeCall(b.text)) before.set(squash(b.text), (before.get(squash(b.text)) ?? 0) + 1);
+    for (const b of all) {
+      if (!looksLikeCall(b.text)) continue;
+      const key = squash(b.text);
+      before.set(key, (before.get(key) ?? 0) + 1);
+    }
     return { before, last: all.at(-1)?.el ?? null };
   }
 
@@ -633,6 +672,16 @@ export class GenericPage implements Page {
   }
 
   /**
+   * The answer's call blocks: every call block in the learned reply (the message's own blocks are in the message),
+   * else those that turned up since the message went out. `learned` and `reply` as awaitedByLayout gives them.
+   */
+  private answer(e: Expect): { learned: boolean; reply: Element | null; blocks: Block[] } {
+    const { learned, reply } = this.awaitedByLayout(e);
+    const blocks = learned ? (reply ? this.blocksIn(reply).filter((b) => looksLikeCall(b.text)) : []) : this.fresh(e);
+    return { learned, reply, blocks };
+  }
+
+  /**
    * A reply taken as finished without a call (it stood still) may have only paused: a call that turns up in it
    * afterwards is waited for as if the reply had not finished.
    */
@@ -649,10 +698,7 @@ export class GenericPage implements Page {
       this.after = null;
       return;
     }
-    const byLayout = this.awaitedByLayout(a.e);
-    const reply = byLayout.reply;
-    const blocks = byLayout.learned ? (reply ? this.blocksIn(reply).filter((b) => looksLikeCall(b.text)) : []) : this.fresh(a.e);
-    if (!blocks.length) return;
+    if (!this.answer(a.e).blocks.length) return;
     dbg("a call after the reply looked finished");
     this.after = null;
     this.expecting = { ...a.e, sawGenerating: false, signAt: now };
@@ -691,13 +737,10 @@ export class GenericPage implements Page {
       e.signOff = true;
       this.generatingSince = 0;
     }
-    const byLayout = this.awaitedByLayout(e);
-    const reply = byLayout.reply;
-    // in the learned reply every call block is the answer's (the message's own blocks are in the message)
-    const blocks = byLayout.learned ? (reply ? this.blocksIn(reply).filter((b) => looksLikeCall(b.text)) : []) : this.fresh(e);
+    const { learned, reply, blocks } = this.answer(e);
     // with the learned reply, its whole text tells whether it is still written
     // guessing, with nothing seen that shows the page writing: only the page as a whole standing still tells
-    const blind = !byLayout.learned && !e.sawGenerating && !blocks.length;
+    const blind = !learned && !e.sawGenerating && !blocks.length;
     const sig = (reply ? `${squash(deepText(reply))}\u0001` : "") + blocks.map((b) => b.text).join("\u0000") + (blind ? `\u0002${pageText().length}` : "");
     const changed = sig !== this.latest.sig;
     if (changed) this.latest = { sig, since: now };
@@ -706,7 +749,7 @@ export class GenericPage implements Page {
     // (a wrong guess) only briefly
     const writing = signHolds({ shown: generating, cameAfter: e.signOff, shownFor: generating ? now - this.generatingSince : 0, still: now - this.latest.since, calls: blocks.length > 0 });
     if (writing) this.generatingAt = now;
-    this.prog = { writing, replySeen: byLayout.learned ? !!reply : blocks.length > 0, calls: blocks.length, how: byLayout.learned ? "learned" : "guessed" };
+    this.prog = { writing, replySeen: learned ? !!reply : blocks.length > 0, calls: blocks.length, how: learned ? "learned" : "guessed" };
     for (const b of blocks) this.show(b, "waiting");
     if (changed) return null;
     // unchanged since the blocks last changed, and since the page stopped writing: a page may draw the code blocks
@@ -717,11 +760,10 @@ export class GenericPage implements Page {
       // learned reply on a page without a learned indicator, once it stood still for a while
       // (a call that comes after a pause is still taken: see lookLate)
       const stillLong = (!!reply && !this.layout?.busy && quiet > NO_INDICATOR_STABLE_MS) || (blind && quiet > NO_INDICATOR_STABLE_MS);
-      if ((e.sawGenerating && !writing && quiet > STABLE_MS && (!byLayout.learned || reply)) || stillLong) {
+      if ((e.sawGenerating && !writing && quiet > STABLE_MS && (!learned || reply)) || stillLong) {
         dbg("answer without calls");
         this.after = { e, since: now, until: now + LATE_CALL_MS, lookedAt: now };
-        this.expecting = null;
-        this.prog = null;
+        this.unexpect();
         return { items: () => [], present: () => true, given: e.given };
       }
       // counted from the last sign of the answer (the page changed, or showed that it writes), not from the send
@@ -734,17 +776,16 @@ export class GenericPage implements Page {
       return null;
     }
     if (busy || writing) return null;
-    const unreadable = blocks.some((b) => parseCalls([b.text]).problems.length);
+    const unreadable = blocks.some((b) => parseBlock(b.text).problems.length);
     if (quiet < (unreadable ? UNREADABLE_STABLE_MS : STABLE_MS)) return null;
-    this.expecting = null;
-    this.prog = null;
-    dbg("reply finished", blocks.length, byLayout.learned ? "learned" : "guessed");
+    this.unexpect();
+    dbg("reply finished", blocks.length, learned ? "learned" : "guessed");
     return {
       items: () => {
         const items: Item[] = [];
         for (const b of blocks) {
           const card = this.show(b, "live");
-          const parsed = parseCalls([b.text]);
+          const parsed = parseBlock(b.text);
           if (parsed.calls.length || parsed.problems.length) items.push({ card, ...parsed });
         }
         return items;
@@ -770,12 +811,14 @@ export class GenericPage implements Page {
     }
     const live = lost.filter(([, card]) => card.mode === "live");
     if (!live.length) return;
-    const all = this.layout?.code ? this.turns().flatMap((x) => (x.mine ? [] : this.blocksIn(x.el))) : codeBlocks();
-    const free = (all.length ? all : codeBlocks()).filter((b) => !this.cards.has(b.el) && looksLikeCall(b.text));
+    // the replies' blocks of the learned kind; where none are (or none is learned), the page's
+    const learned = this.layout?.code ? this.turns().flatMap((x) => (x.mine ? [] : this.blocksIn(x.el))) : [];
+    const free = (learned.length ? learned : codeBlocks()).filter((b) => !this.cards.has(b.el) && looksLikeCall(b.text));
     for (const [el, card] of live) {
       // the same calls: the page may draw the finished block otherwise (a heading, a Copy button), not word for word
+      const text = squash(card.text);
       const calls = callsOf(card.text);
-      let i = free.findIndex((b) => squash(b.text) === squash(card.text));
+      let i = free.findIndex((b) => squash(b.text) === text);
       if (i < 0) i = free.findIndex((b) => callsOf(b.text) === calls);
       // none like it: under the last call block, so that Run and Deny stay where they can be pressed
       if (i < 0) i = free.length - 1;
@@ -783,7 +826,7 @@ export class GenericPage implements Page {
       const [b] = free.splice(i, 1);
       this.cards.delete(el);
       this.cards.set(b.el, card);
-      b.el.after(card.host);
+      card.placeAfter(b.el);
     }
   }
 
@@ -794,13 +837,9 @@ export class GenericPage implements Page {
       card = new Card();
       this.cards.set(b.el, card);
     }
-    if (card.host.previousElementSibling !== b.el) b.el.after(card.host);
-    if (card.mode !== "live" && (card.mode !== mode || card.text !== b.text)) {
-      const parsed = parseCalls([b.text]);
-      card.setCalls(parsed.calls, parsed.problems, "waiting");
-      card.mode = mode;
-      card.text = b.text;
-    }
+    card.placeAfter(b.el);
+    // its rows wait until the bridge handles the calls (and sets them itself)
+    card.showBlock(b.text, mode, "waiting");
     return card;
   }
 

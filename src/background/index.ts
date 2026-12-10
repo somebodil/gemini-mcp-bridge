@@ -1,12 +1,12 @@
 // The service worker: keeps the connections to the MCP servers, runs the calls the page asks for, and turns the
 // bridge on and off per tab. The page script cannot reach 127.0.0.1 itself: the page's own rules apply to it.
 
-import type { BridgeState, CallReply, PerfServer, PortRequest, Request, ServerConfig, ServerState, Settings } from "../shared/config.ts";
-import { DEFAULT_POLICY, loadSettings, PERF_LINES_KEY, PERF_SERVER_KEY, updateSettings } from "../shared/config.ts";
+import type { BridgeState, CallReply, PerfServer, PortRequest, Request, ServerConfig, ServerState, Settings, TabRequest } from "../shared/config.ts";
+import { loadSettings, PERF_LINES_KEY, PERF_SERVER_KEY, updateSettings } from "../shared/config.ts";
 import { TEST_BUILD } from "../shared/dom.ts";
 import type { ToolInfo } from "../shared/protocol.ts";
 import { failed, problem, problemOnce } from "../shared/report.ts";
-import { alwaysAllow, exposeTools, noSuchTool, own } from "../shared/tools.ts";
+import { alwaysAllow, exposeTools, noSuchTool, policyOf } from "../shared/tools.ts";
 import { McpClient, McpError, resultToText } from "./mcp-client.ts";
 
 interface Conn {
@@ -20,6 +20,8 @@ interface Conn {
   /** The server refused the token (HTTP 401 or 403). */
   refused?: boolean;
   listedAt: number;
+  /** When its tools were last asked for, with or without an answer. */
+  triedAt: number;
   pending?: Promise<void>;
   /** When the server answered 404 to the performance log (a version from before it): tried again a minute later. */
   perfMissingAt?: number;
@@ -33,8 +35,11 @@ const RELIST_MIN_AGE_MS = 5_000;
 
 const identity = (c: ServerConfig) => JSON.stringify([c.url, c.token]);
 
-/** Connects the enabled servers, drops the removed ones, and lists tools again when the list is old. */
-async function sync(settings: Settings, refresh: boolean): Promise<void> {
+/**
+ * Connects the enabled servers, drops the removed ones, and lists tools again when the list is old; a server that
+ * failed is tried again unless `retryFailed` is false.
+ */
+async function sync(settings: Settings, refresh: boolean, retryFailed = true): Promise<void> {
   for (const [id, c] of conns) {
     const cfg = settings.servers.find((s) => s.id === id);
     if (!cfg || !cfg.enabled || !settings.enabled || identity(cfg) !== identity(c.config)) {
@@ -49,10 +54,11 @@ async function sync(settings: Settings, refresh: boolean): Promise<void> {
       .map((cfg) => {
         let c = conns.get(cfg.id);
         if (!c) {
-          c = { config: cfg, client: new McpClient({ url: cfg.url, headers: cfg.token ? { authorization: `Bearer ${cfg.token}` } : {} }), tools: [], status: "connecting", listedAt: 0 };
+          c = { config: cfg, client: new McpClient({ url: cfg.url, headers: cfg.token ? { authorization: `Bearer ${cfg.token}` } : {} }), tools: [], status: "connecting", listedAt: 0, triedAt: 0 };
           conns.set(cfg.id, c);
         }
         c.config = cfg;
+        if (c.status === "error" && !retryFailed) return Promise.resolve();
         if (!refresh && c.status === "ok" && Date.now() - c.listedAt < LIST_MAX_AGE_MS) return Promise.resolve();
         return (c.pending ??= list(c));
       }),
@@ -60,6 +66,7 @@ async function sync(settings: Settings, refresh: boolean): Promise<void> {
 }
 
 async function list(c: Conn): Promise<void> {
+  c.triedAt = Date.now();
   try {
     // a server without sessions gives no sign that it started again (in another folder, say, which its
     // instructions name): it is asked anew each time. One with sessions answers 404 to the old session, and the
@@ -111,7 +118,7 @@ function tools(settings: Settings) {
   );
 }
 
-async function getState(refresh: boolean): Promise<BridgeState> {
+async function getState(refresh: boolean, withHidden: boolean): Promise<BridgeState> {
   const settings = await loadSettings();
   await sync(settings, refresh);
   const { visible, hidden } = tools(settings);
@@ -135,7 +142,7 @@ async function getState(refresh: boolean): Promise<BridgeState> {
     };
   });
   const { autoSend, maxResultChars } = settings;
-  return { enabled: settings.enabled, servers, tools: visible, hiddenTools: hidden, notes, behavior: { autoSend, maxResultChars }, perfLog: settings.perfLog };
+  return { enabled: settings.enabled, servers, tools: visible, hiddenTools: withHidden ? hidden : [], notes, behavior: { autoSend, maxResultChars }, perfLog: settings.perfLog };
 }
 
 /**
@@ -153,11 +160,13 @@ async function callTool(name: string, args: Record<string, unknown>, approved: b
   };
   const settings = await loadSettings();
   if (!settings.enabled) return reply(false, "MCP Bridge is turned off in the browser, so the call did not run. Do not call again: tell the user that the tools are off (the switch is in the extension's options).");
-  await sync(settings, false);
+  // a server that failed is not tried again for each call (the page asked for the tools, and tried it, just
+  // before): one that takes connections but does not answer would hold every call until its timeout
+  await sync(settings, false, false);
   let exposed = tools(settings);
   let tool = exposed.visible.find((t) => t.name === name);
-  if (!tool && !exposed.hidden.some((t) => t.name === name) && live().some((c) => Date.now() - c.listedAt > RELIST_MIN_AGE_MS)) {
-    // perhaps a server got the tool since the list was made
+  if (!tool && !exposed.hidden.some((t) => t.name === name) && [...conns.values()].some((c) => Date.now() - c.triedAt > RELIST_MIN_AGE_MS)) {
+    // perhaps a server got the tool since the list was made, or the one that has it answers again
     await sync(settings, true);
     exposed = tools(settings);
     tool = exposed.visible.find((t) => t.name === name);
@@ -165,7 +174,7 @@ async function callTool(name: string, args: Record<string, unknown>, approved: b
   if (!tool) return reply(false, noSuchTool(name, exposed.visible.map((t) => t.name)));
   // the settings as they are now: they may have changed while the servers listed their tools (the tool set to Ask
   // or Off)
-  const policy = own((await loadSettings()).policies, name) ?? DEFAULT_POLICY;
+  const policy = policyOf((await loadSettings()).policies, name);
   if (policy === "off") return reply(false, noSuchTool(name, exposed.visible.filter((t) => t.name !== name).map((t) => t.name)));
   if (policy !== "auto" && !approved) return reply(false, "This tool needs the user's approval.", true);
   const c = conns.get(tool.serverId);
@@ -306,7 +315,7 @@ async function mark(tabId: number, origin: string | null): Promise<void> {
 /** The page script is running in the tab. */
 async function running(tabId: number): Promise<boolean> {
   try {
-    return (await chrome.tabs.sendMessage(tabId, { type: "ping" })) === "pong";
+    return (await chrome.tabs.sendMessage<TabRequest, string>(tabId, { type: "ping" })) === "pong";
   } catch {
     return false;
   }
@@ -323,7 +332,7 @@ async function inject(tabId: number, origin?: string): Promise<string | null> {
 }
 
 async function turnOff(tabId: number): Promise<void> {
-  await chrome.tabs.sendMessage(tabId, { type: "deactivate" }).catch(() => undefined);
+  await chrome.tabs.sendMessage<TabRequest, boolean>(tabId, { type: "deactivate" }).catch(() => undefined);
   await mark(tabId, null);
 }
 
@@ -377,7 +386,7 @@ chrome.runtime.onMessage.addListener((msg: Request, sender, sendResponse) => {
     return false;
   }
   if (msg.type === "getState") {
-    getState(msg.refresh === true).then(sendResponse, (e: unknown) => {
+    getState(msg.refresh === true, msg.hidden === true).then(sendResponse, (e: unknown) => {
       problem("Could not list the tools.", e);
       sendResponse({ error: String(e) });
     });

@@ -24,20 +24,23 @@ import { checkLayout, Learner, outlineItems, withPicked, type RoleResult } from 
 import { Overlay } from "./overlay.ts";
 import { Picker } from "./picker.ts";
 import { callOverPort, notRun } from "./port.ts";
-import { dbg, deepTarget, editableOf, inputAreaRects, isOurs, pageStructure, short, sleep, type Finished, type Page } from "./page.ts";
+import { dbg, deepTarget, editableOf, fromOurs, inputAreaRects, pageStructure, plainEnter, short, sleep, type Finished, type Page } from "./page.ts";
 import { measure, perfRunning, startPerf, stopPerf, timed } from "./perf.ts";
 import { installPageStyle, pageIsDark, Pill, removePageStyle, setTheme, type FlowView, type LearnBox, type Notice, type Row } from "./ui.ts";
 
+/** What went in front of the user's message. */
+type Along = "instructions" | "update" | "results";
+
 /** Where the exchange that went out last stands, for the status line. */
 type Flow =
-  | { stage: "sent"; at: number; with: ("instructions" | "update" | "results")[]; wroteAt: number }
+  | { stage: "sent"; at: number; with: Along[]; wroteAt: number }
   | { stage: "asking" | "running"; at: number; tool: string; i: number; n: number }
   | { stage: "sending" | "done" | "stopped"; at: number };
 
 /** After the address changed, the conversation is looked at again this long: a page may draw the other one later. */
 const NAV_RECHECK_MS = 4000;
-/** An event of the extension's own elements (the status button, a card): not the page's. */
-const fromUs = (e: Event) => e.composedPath().some((n) => n instanceof Element && isOurs(n));
+/** Where the switch of the conversation `chat` (a chatKey) is kept while it is off. */
+const offKey = (chat: string) => `gmb-off:${chat}`;
 /**
  * No reply seen this long after sending, the page not writing: the status line says so and what can be done.
  * Long, since an answer may take minutes to start (a model that thinks first) on a page that shows no sign of it.
@@ -219,12 +222,12 @@ export function startBridge(page: Page): () => void {
   // Per-conversation memory
 
   function chatOn(): boolean {
-    return sessionStorage.getItem(`gmb-off:${page.chatKey()}`) !== "1";
+    return sessionStorage.getItem(offKey(page.chatKey())) !== "1";
   }
 
   function setChatOn(on: boolean): void {
-    if (on) sessionStorage.removeItem(`gmb-off:${page.chatKey()}`);
-    else sessionStorage.setItem(`gmb-off:${page.chatKey()}`, "1");
+    if (on) sessionStorage.removeItem(offKey(page.chatKey()));
+    else sessionStorage.setItem(offKey(page.chatKey()), "1");
   }
 
   function active(): boolean {
@@ -233,13 +236,18 @@ export function startBridge(page: Page): () => void {
 
   const GIVEN_KEY = "given";
 
+  /** The conversations that have the instructions: the hash of the tools they were given, and when. */
+  async function loadGiven(): Promise<Record<string, [string, number]>> {
+    return ((await chrome.storage.local.get(GIVEN_KEY))[GIVEN_KEY] ?? {}) as Record<string, [string, number]>;
+  }
+
   async function givenHash(): Promise<string | null> {
     const key = page.givenKey();
     const onPage = page.instructionsOnPage();
     // the end of the last message sent still shown: the same conversation, its first turns dropped (a virtual list)
-    const goesOn = !onPage && page.addressShared && page.sameConversation(location.href);
+    const goesOn = !onPage && page.addressShared && page.sameConversation(lastAddress);
     if (key) {
-      const all = ((await chrome.storage.local.get(GIVEN_KEY))[GIVEN_KEY] ?? {}) as Record<string, [string, number]>;
+      const all = await loadGiven();
       if (all[key] && (onPage || goesOn || !page.addressShared)) return all[key][0];
     }
     if (goesOn && lastGiven) return lastGiven;
@@ -252,7 +260,7 @@ export function startBridge(page: Page): () => void {
   }
 
   async function saveGiven(key: string, hash: string): Promise<void> {
-    const all = ((await chrome.storage.local.get(GIVEN_KEY))[GIVEN_KEY] ?? {}) as Record<string, [string, number]>;
+    const all = await loadGiven();
     all[key] = [hash, Date.now()];
     const entries = Object.entries(all)
       .sort((a, b) => b[1][1] - a[1][1])
@@ -290,43 +298,15 @@ export function startBridge(page: Page): () => void {
     holding = true;
     void (async () => {
       let given: string | undefined;
-      const along: ("instructions" | "update" | "results")[] = [];
+      let along: Along[] = [];
       try {
-        await freshState(FRESH_WAIT_MS);
-        const parts: string[] = [];
-        const cur = state;
-        if (cur && cur.enabled && cur.tools.length) {
-          // what the servers say about themselves goes along: the computer, and with local-mcp-bridge-server the AI's
-          // own folder and its instruction files as they are now
-          const notes = cur.notes;
-          const hash = toolsHash(cur.tools, notes);
-          const had = await givenHash();
-          if (had !== hash) {
-            parts.push(had === null ? buildInstructions(cur.tools, notes, cur.behavior.maxResultChars) : buildToolsUpdate(cur.tools, notes));
-            along.push(had === null ? "instructions" : "update");
-            given = hash;
-          }
-        }
-        const results = pendingResults;
-        if (results) {
-          along.push("results");
-          parts.push(results);
-        }
-        if (parts.length) {
-          page.insertAtStart(`${parts.join("\n\n")}\n\n`);
-          // an editor may turn the text down (or take it a moment later): then nothing went along, and results wait on
-          const inBox = () => letters(page.editorText()).includes(letters(parts[0]).slice(0, 40));
-          if (!inBox()) await sleep(200);
-          if (inBox()) {
-            if (results) {
-              pendingResults = null;
-              if (notice?.kind === "results") notice = null;
-            }
-          } else {
-            problem(`The ${along.join(" and ")} did not go into the input box: the page's editor did not take the text. The message goes out as the user wrote it.`);
+        const front = await textInFront();
+        given = front.given;
+        along = front.along;
+        if (front.parts.length) {
+          if (!(await putInFront(front))) {
             given = undefined;
-            along.length = 0;
-            notice = { kind: "sendFailed", text: t("notInBox") };
+            along = [];
           }
           render();
         }
@@ -354,10 +334,62 @@ export function startBridge(page: Page): () => void {
     })();
   }
 
+  /** What goes in front of the user's message, and why: the instructions or what changed in them, results that waited. */
+  interface Front {
+    parts: string[];
+    along: Along[];
+    /** The hash of the tools the instructions (or their update) tell of. */
+    given?: string;
+    results: string | null;
+  }
+
+  async function textInFront(): Promise<Front> {
+    await freshState(FRESH_WAIT_MS);
+    const front: Front = { parts: [], along: [], results: null };
+    const cur = state;
+    if (cur && cur.enabled && cur.tools.length) {
+      // what the servers say about themselves goes along: the computer, and with local-mcp-bridge-server the AI's
+      // own folder and its instruction files as they are now
+      const notes = cur.notes;
+      const hash = toolsHash(cur.tools, notes);
+      const had = await givenHash();
+      if (had !== hash) {
+        front.parts.push(had === null ? buildInstructions(cur.tools, notes, cur.behavior.maxResultChars) : buildToolsUpdate(cur.tools, notes));
+        front.along.push(had === null ? "instructions" : "update");
+        front.given = hash;
+      }
+    }
+    // the results that wait now (they may have come while the lines above waited)
+    front.results = pendingResults;
+    if (front.results) {
+      front.along.push("results");
+      front.parts.push(front.results);
+    }
+    return front;
+  }
+
+  /** Puts `front` at the start of the input box; false, with a notice, when the page's editor did not take it. */
+  async function putInFront(front: Front): Promise<boolean> {
+    page.insertAtStart(`${front.parts.join("\n\n")}\n\n`);
+    // an editor may turn the text down (or take it a moment later): then nothing went along, and results wait on
+    const inBox = () => letters(page.editorText()).includes(letters(front.parts[0]).slice(0, 40));
+    if (!inBox()) await sleep(200);
+    if (!inBox()) {
+      problem(`The ${front.along.join(" and ")} did not go into the input box: the page's editor did not take the text. The message goes out as the user wrote it.`);
+      notice = { kind: "sendFailed", text: t("notInBox") };
+      return false;
+    }
+    if (front.results) {
+      pendingResults = null;
+      if (notice?.kind === "results") notice = null;
+    }
+    return true;
+  }
+
   function onKeyDown(e: KeyboardEvent): void {
     // while picking, keys belong to the picker
     if (picker) return;
-    if (e.key !== "Enter" || e.shiftKey || e.isComposing || e.keyCode === 229 || !e.isTrusted || fromUs(e)) return;
+    if (!plainEnter(e) || !e.isTrusted || fromOurs(e)) return;
     // Enter picks from a list the box opened (a mention, a command): that is not a send
     const ed = editableOf(deepTarget(e));
     if (ed && (ed.getAttribute("aria-expanded") === "true" || ed.getAttribute("aria-activedescendant"))) return;
@@ -365,7 +397,7 @@ export function startBridge(page: Page): () => void {
   }
 
   function onClick(e: MouseEvent): void {
-    if (!e.isTrusted || picker || fromUs(e)) return;
+    if (!e.isTrusted || picker || fromOurs(e)) return;
     if (page.isStopClick(e)) {
       page.noteStop();
       userStopped = true;
@@ -405,8 +437,8 @@ export function startBridge(page: Page): () => void {
     const was = page.chatKey(from);
     if (page.sameConversation(from)) {
       // a new chat got its address: its switch goes along
-      if (sessionStorage.getItem(`gmb-off:${was}`) === "1") sessionStorage.setItem(`gmb-off:${page.chatKey()}`, "1");
-      sessionStorage.removeItem(`gmb-off:${was}`);
+      if (sessionStorage.getItem(offKey(was)) === "1") sessionStorage.setItem(offKey(page.chatKey()), "1");
+      sessionStorage.removeItem(offKey(was));
       // a page may change the address first and draw the other conversation a moment later
       if (page.addressShared) navCheck = { from, until: Date.now() + NAV_RECHECK_MS };
     } else leaveConversation();
@@ -421,7 +453,7 @@ export function startBridge(page: Page): () => void {
     passNext = false;
     flow = null;
     page.otherConversation();
-    sessionStorage.removeItem("gmb-off:new");
+    sessionStorage.removeItem(offKey("new"));
     render();
   }
 
@@ -708,7 +740,10 @@ export function startBridge(page: Page): () => void {
     picker = new Picker(
       role,
       (el) => {
-        if (picking) picking.current = short(el);
+        // most moves of the pointer stay on the same element: nothing new to draw
+        const current = short(el);
+        if (!picking || picking.current === current) return;
+        picking.current = current;
         render();
       },
       (el) => {
@@ -817,7 +852,7 @@ export function startBridge(page: Page): () => void {
     picker = null;
     overlay.hide();
     page.stop();
-    pill.host.remove();
+    pill.remove();
     removePageStyle();
     dbg("stopped");
   }
