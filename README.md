@@ -15,25 +15,27 @@ Gemini on the web has no API for outside tools, so the extension works through t
 
 0. You click the extension's icon in the tab where you chat. The extension goes into that tab only (the icon shows **ON** there); another click takes it out.
 1. When you send the first message of a conversation, the extension puts instructions and the list of your tools in front of it. On the page they collapse into a chip: `🔧 MCP Bridge instructions · 4 tools`.
-2. When Gemini needs a tool, it answers with a code block like this one, and stops:
+2. When Gemini needs a tool, it answers with a code block like this one, fenced with four backticks, and stops:
 
-   ```json
+   `````
+   ````json
    {"mcp_call": {"tool": "read_file", "arguments": {"path": "~/notes/todo.md"}}}
-   ```
+   ````
+   `````
 
 3. The extension shows a card under the block and runs the call: at once, or when you press **Run** if you set that tool to *Ask*. The call goes to the MCP server on your computer.
 
    A long text (the content of a file, a command full of quotes) may stand outside the JSON, as a here-document does in a shell: its value is `"<<END"`, and its lines follow the JSON in the same code block as they are, up to a line `END`. Nothing in them is escaped, so nothing in them can be escaped wrongly.
 
-   ````
-   ```json
+   `````
+   ````json
    {"mcp_call": {"tool": "run_command", "arguments": {"command": "<<END"}}}
    grep -n 'say "hi"' notes.txt
    END
-   ```
    ````
+   `````
 
-   A text with a line of ```` ``` ```` in it (a code block of a markdown file) would end a block opened with three backticks there, and the rest of the text, `END` too, would fall out of it. Gemini is told to open such a block with four backticks (```` ````json ````) and end it with four, which the page takes as one block; when it does not, the error that goes back to it says so.
+   Every request is fenced with four backticks, not the usual three: a text with a line of ```` ``` ```` in it (a code block of a markdown file) would end a block of three there, and the rest of the text, `END` too, would fall out of it, while the page takes a block of four as one. Gemini was first told to use four only for such a text, and kept writing three: now the format, the rules and every example it is shown have four. When it still writes three and a line of ```` ``` ```` ends the block, the error that goes back to it says so.
 
    The block is read with `JSON.parse` exactly as Gemini wrote it: nothing in it is fixed or guessed. A block `JSON.parse` cannot read does not run; its error goes onto the card, into the console, and back to Gemini, which writes the call again, with the place where `JSON.parse` stopped; a backslash before a character JSON does not take after it (`\$`, `\'`, `\x27`, the `\U` of `C:\Users`) is named there, with what to write in its place. Neither does a call whose arguments do not fit the input schema of the tool, as the server gives it (a path with a tab in it, from `\t` written for a backslash and a `t`): what does not fit goes back the same way.
 4. The extension types the results into the input box and sends them. On the page they collapse into a chip too. Gemini continues: it calls more tools or answers you.

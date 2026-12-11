@@ -614,8 +614,8 @@ describe("a text written as it is after the JSON", () => {
     for (const tools of [[readFile, run], [readFile]]) {
       const lines = buildInstructions(tools).split("\n");
       const at = lines.indexOf("  For example:");
-      assert.equal(lines[at + 1], "```json");
-      const end = lines.indexOf("```", at + 2);
+      assert.equal(lines[at + 1], "````json");
+      const end = lines.indexOf("````", at + 2);
       const r = parseCalls([lines.slice(at + 2, end).join("\n")]);
       assert.deepEqual(r.problems, []);
       assert.equal(Object.values(r.calls[0].arguments).at(-1), lines.slice(at + 3, end - 1).join("\n"));
@@ -628,6 +628,20 @@ describe("a text written as it is after the JSON", () => {
 `,
       ),
     );
+  });
+
+  it("fences every request with four backticks, in the format and in each example", () => {
+    const run = { name: "run_command", inputSchema: { type: "object", properties: { command: { type: "string" } }, required: ["command"] } };
+    const text = buildInstructions([readFile, run]);
+    const lines = text.split("\n");
+    assert.equal(lines.filter((l) => l === "````json").length, 2, "the format and the example of a text as it is");
+    assert.deepEqual(
+      lines.filter((l) => /^`{3}(json)?$/.test(l)),
+      [],
+      "no block of three: Gemini writes what it was shown",
+    );
+    assert.match(text, /\n- Every request block is fenced with four backticks, never three, also a short one:/);
+    assert.match(text, /\n- You: `\{"mcp_call": \{"tool": "read_file", .*\}` in a code block fenced with four backticks, and nothing after it\.\n/);
   });
 });
 

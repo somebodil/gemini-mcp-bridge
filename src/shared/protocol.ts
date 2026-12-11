@@ -41,10 +41,14 @@ const HOW = "In a JSON string, write each backslash as \\\\, each double quote a
 /** The way around it, at the end of each error about JSON: a text with nothing escaped, after the JSON. */
 const OR_AS_IT_IS = 'Or leave a long text out of the JSON: "<<END" as its value, then its lines as they are after the JSON in the same block, then a line END.';
 /**
- * A text written as it is that holds a line of ``` (a code block of a markdown file): the page's markdown ends a
- * block opened with ``` there, the rest of the text falls out of the block, and the call has no end line. Gemini's
- * page takes a longer fence as markdown does: the block then holds the text whole.
+ * The fence of every request block. A text written as it is that holds a line of ``` (a code block of a markdown
+ * file) ends a block opened with ``` there: the rest of the text falls out of the block, and the call has no end
+ * line. Gemini's page takes a longer fence as markdown does, and the block then holds the text whole. Told to use
+ * four backticks only for such a text, Gemini kept to the three of its habit and of the examples it was shown: every
+ * request and every example has four.
  */
+const FENCE = "````";
+/** What the error says when a line of ``` ended the block all the same. */
 const LONGER_FENCE =
   "open the request block with four backticks (````json) and end it with a line of four (````), so that the block holds the whole text; " +
   "a text with a line of four or more backticks needs one more than its longest. Do not escape the backticks: \\` is not JSON.";
@@ -100,11 +104,12 @@ export function buildInstructions(tools: ToolInfo[], notes: string[] = [], maxCh
     "You do not run anything yourself: you write the request, my helper runs it. So instead of asking me to look something up " +
       "or to run something myself, write the request block, then wait for my reply with the result.",
     "",
-    `A request is a fenced code block that holds one JSON object with the single key "${CALL_KEY}":`,
-    "```json",
+    `A request is a code block fenced with four backticks, a line ${FENCE}json before it and a line ${FENCE} after it, that holds one JSON object with the single key "${CALL_KEY}":`,
+    `${FENCE}json`,
     `{"${CALL_KEY}": {"tool": "TOOL_NAME", "arguments": {}}}`,
-    "```",
+    FENCE,
     "Rules:",
+    `- Every request block is fenced with four backticks, never three, also a short one: the text of a file written as it is (below) may hold a line of \`\`\` (a code block of a markdown file), which would end a block of three there, and the rest of the request would fall out of it. A text with a line of four or more backticks needs a fence one longer than its longest.`,
     `- One request per code block. Several blocks in one reply are run in order, at most ${MAX_CALLS_PER_REPLY} per reply: blocks after the ${MAX_CALLS_PER_REPLY}th are not run (each gets an error back), so put the rest in your next reply.`,
     "- After your request blocks, end your reply and wait for the result. Never guess or invent results.",
     "- Every round (your requests, then my helper's results) makes me wait: finish the task in as few rounds as you can.",
@@ -155,7 +160,7 @@ function example(tools: ToolInfo[]): string[] {
   return [
     "An example of the whole exchange:",
     "- Me: What is in my Documents folder?",
-    `- You: \`{"${CALL_KEY}": {"tool": "${t.name}", "arguments": ${JSON.stringify(req)}}}\` in a code block, and nothing after it.`,
+    `- You: \`{"${CALL_KEY}": {"tool": "${t.name}", "arguments": ${JSON.stringify(req)}}}\` in a code block fenced with four backticks, and nothing after it.`,
     `- Me: "${MARK.results}" with the output, for example "#1 ${t.name} → ok" and a few lines.`,
     "- You: the answer, from that output.",
     "",
@@ -181,13 +186,13 @@ function asItIs(tools: ToolInfo[]): string[] {
       'its value in the JSON is "<<END" (or another word), and its lines follow the JSON in the same code block, as they are, up to a line that is only that word. ' +
       "Nothing in them is escaped: the tool gets what you write, without the line break before the end word. " +
       "Several such arguments: their texts one after the other, each with its end word, in the order of the arguments. " +
-      `A text with a line that starts with \`\`\` (a code block in a markdown file) would end a block opened with \`\`\`: ${LONGER_FENCE}`,
+      `Lines of \`\`\` in the text (the code blocks of a markdown file) stay in the request because its fence is four backticks.`,
     "  For example:",
-    "```json",
+    `${FENCE}json`,
     `{"${CALL_KEY}": {"tool": "${tool?.name ?? "TOOL_NAME"}", "arguments": {${args}}}}`,
     ...lines,
     "END",
-    "```",
+    FENCE,
   ];
 }
 
