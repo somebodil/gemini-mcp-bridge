@@ -10,7 +10,7 @@
 import { t } from "../shared/i18n.ts";
 import { instructionsEndLine, looksLikeCall, MARK, parseBlock, parseCalls, resultsEnd, summarizeResults, TOOLS_HEADING } from "../shared/protocol.ts";
 import { problem } from "../shared/report.ts";
-import { caretToStart, dbg, selectAllIn, sleep, type Finished, type Item, type Page, type Progress } from "./page.ts";
+import { caretToStart, composedOrder, dbg, isShown, selectAllIn, sleep, type Finished, type Item, type Page, type Progress } from "./page.ts";
 import { Card, collapse } from "./ui.ts";
 import { EXPECT_IDLE_MS, SEND_TRY_MS, SEND_WAIT_MS } from "./waiting.ts";
 
@@ -237,7 +237,7 @@ function replyIds(): Set<string> {
 
 /** The user message right before `reply` among the user messages `qs` (walking back from the last one). */
 function queryBefore(reply: HTMLElement, qs: HTMLElement[]): HTMLElement | null {
-  for (let i = qs.length - 1; i >= 0; i--) if (qs[i].compareDocumentPosition(reply) & Node.DOCUMENT_POSITION_FOLLOWING) return qs[i];
+  for (let i = qs.length - 1; i >= 0; i--) if (composedOrder(qs[i], reply) < 0) return qs[i];
   return null;
 }
 
@@ -296,7 +296,8 @@ export class GeminiPage implements Page {
   }
 
   instructionsOnPage(): boolean {
-    return queries().some((q) => q.textContent?.includes(MARK.instructions));
+    // drawn: not of an old conversation the page might keep, hidden
+    return queries().some((q) => q.textContent?.includes(MARK.instructions) && isShown(q));
   }
 
   expect(text: string, given?: string): void {

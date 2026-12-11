@@ -34,7 +34,14 @@ beforeEach(async () => {
   h.calls.length = 0;
 });
 
-type MockWindow = { __replies: string[]; __initial: string[]; __sent: string[]; __delay?: number; __openOld(m: ({ user: string } | { model: string })[]): void };
+type MockWindow = {
+  __replies: string[];
+  __initial: string[];
+  __sent: string[];
+  __delay?: number;
+  __openOld(m: ({ user: string } | { model: string })[]): void;
+  __newChat(o?: { keep?: boolean }): void;
+};
 interface Mock {
   page: Page;
   logs: string[];
@@ -149,6 +156,22 @@ describe("with a mock Gemini", () => {
       assert.ok(s[0].startsWith(MARK.instructions));
       assert.equal(s[1], "second");
     }));
+
+  for (const keep of [false, true])
+    it(`sends the instructions again in a new chat${keep ? ", also when the old conversation stays in the page, hidden" : ""}`, () =>
+      withMock(["Hello.", "Hi again.", "Hey."], async (m) => {
+        await say(m.page, "first");
+        await waitLog(m, /reply finished/);
+        await say(m.page, "second");
+        await waitLog(m, /reply finished/, 2);
+        await m.page.evaluate((k) => (window as unknown as MockWindow).__newChat({ keep: k }), keep);
+        await m.page.waitForTimeout(600);
+        await say(m.page, "third");
+        await waitSent(m.page, 3);
+        const s = await sent(m.page);
+        assert.equal(s[1], "second");
+        assert.ok(s[2].startsWith(MARK.instructions) && s[2].endsWith("third"), s[2].slice(0, 60));
+      }));
 
   it("sends a refusal when the user denies", () =>
     withMock([call("run_command", { command: "echo hi" }), "OK."], async ({ page }) => {

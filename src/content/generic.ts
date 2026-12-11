@@ -25,6 +25,7 @@ import {
   buttonOf,
   caretToStart,
   codeText,
+  composedOrder,
   composerRect,
   dbg,
   deepElements,
@@ -33,6 +34,7 @@ import {
   isButtonish,
   isMonospace,
   isOurs,
+  isShown,
   nameOf,
   parentOf,
   SEND,
@@ -40,7 +42,6 @@ import {
   shadowOf,
   sleep,
   STOP,
-  treesUnder,
   typeText,
   usable,
   valueOf,
@@ -137,31 +138,66 @@ function pageLetters(): string {
   return pageLettersOf(pageText());
 }
 
-/**
- * Where the conversation is not, on a page not learned: a list of chats (it names chats by their first message, and
- * may show their last one) and menus, and the page's code. Links stay: a message may end in an address the page
- * made a link of.
- */
+// ---------------------------------------------------------------------------------------------------------
+// The conversation on a page not learned: what is drawn in the column of the input box, outside lists of chats and
+// menus. A list of chats names chats by their first message (the instructions) or shows their last one, beside the
+// conversation or in a drawer, and not always in a <nav>; a page may keep an old conversation in the page, hidden.
+
+/** Where the conversation is not, whatever is drawn where: menus, lists of chats that say so, the page's code. */
 const NOT_CONVERSATION = "script, style, noscript, template, title, nav, aside, [role=navigation], [role=menu], [role=listbox]";
 
-/** `el` is in NOT_CONVERSATION, also through the shadow roots it is in. */
-function outsideConversation(el: Element): boolean {
-  for (let e: Element | null = el; e; e = parentOf(e)) if (e.matches(NOT_CONVERSATION)) return true;
-  return false;
+/** The left and right edges of the column the conversation is in: those of the box around the input box. */
+type Column = { left: number; right: number };
+
+/** `el` is drawn, and where it has a box, that box is in `column` (a box of no size says nothing). */
+function inColumn(el: Element, column: Column | null): boolean {
+  if (!isShown(el)) return false;
+  if (!column) return true;
+  const r = el.getBoundingClientRect();
+  if (!r.width || !r.height) return true;
+  return r.right > column.left && r.left < column.right;
 }
 
-/** The text of the page outside NOT_CONVERSATION, shadow roots included. */
-function conversationText(): string {
+/**
+ * `el` may hold the conversation: it and every element around it (through shadow roots) are not NOT_CONVERSATION,
+ * are drawn and are in the column. Not `el` alone: a text cut off at the edge of a list of chats has a box as wide as
+ * the whole text, out into the column. `known` keeps what was found for the elements around it, for the next one.
+ */
+function mayHoldConversation(el: Element, column: Column | null, known = new Map<Element, boolean>()): boolean {
+  const seen = known.get(el);
+  if (seen !== undefined) return seen;
+  const parent = parentOf(el);
+  const ok = !el.matches(NOT_CONVERSATION) && inColumn(el, column) && (!parent || mayHoldConversation(parent, column, known));
+  known.set(el, ok);
+  return ok;
+}
+
+/** The text of the conversation on a page not learned, shadow roots included. */
+function conversationText(column: Column | null): string {
   const parts: string[] = [];
+  const known = new Map<Element, boolean>();
   for (const tree of scan().trees) {
-    if (tree instanceof ShadowRoot && outsideConversation(tree.host)) continue;
+    if (tree instanceof ShadowRoot && !mayHoldConversation(tree.host, column, known)) continue;
     const walker = document.createTreeWalker(tree, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
-      acceptNode: (n) => (n instanceof Element ? (n.matches(NOT_CONVERSATION) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_SKIP) : NodeFilter.FILTER_ACCEPT),
+      acceptNode: (n) => {
+        if (!(n instanceof Element)) return NodeFilter.FILTER_ACCEPT;
+        // the elements under one rejected are not looked at
+        return n.matches(NOT_CONVERSATION) || !inColumn(n, column) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_SKIP;
+      },
     });
     for (let n = walker.nextNode(); n; n = walker.nextNode()) parts.push((n as Text).data);
     parts.push(" ");
   }
   return parts.join("");
+}
+
+/** The text node `n` is drawn, in the conversation on a page not learned. */
+function textInConversation(n: Text, column: Column | null): boolean {
+  const range = document.createRange();
+  range.selectNodeContents(n);
+  if (!range.getClientRects().length) return false;
+  const el = n.parentElement ?? (n.parentNode instanceof ShadowRoot ? n.parentNode.host : null);
+  return !!el && mayHoldConversation(el, column);
 }
 
 /** Where text is not a message: the page's code, and its menus (a chat list names chats by their first message). */
@@ -292,7 +328,7 @@ function codeBlocks(root?: Element): Block[] {
   }
   if (!boxes.size) return out;
   const extra = [...boxes].map((el) => ({ el: el as HTMLElement, text: blockText(el) }));
-  return [...out, ...extra].sort((a, b) => (a.el.compareDocumentPosition(b.el) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1));
+  return [...out, ...extra].sort((a, b) => composedOrder(a.el, b.el));
 }
 
 interface Expect {
@@ -593,10 +629,32 @@ export class GenericPage implements Page {
     return known.some((t) => text.includes(t));
   }
 
-  /** letters() of the conversation: the learned list of messages where the page has it, else conversationText(). */
+  /**
+   * The messages of the conversation, where the page was learned: the user's messages and the replies of the
+   * learned kinds that are drawn. None in a new chat, where the learned input box is (its first page may be built
+   * otherwise, the learned list not on it). Null where the page was not learned, and where it shows neither those
+   * messages nor that input box: it changed since it was learned, and the conversation is guessed.
+   */
+  private learnedMessages(): Element[] | null {
+    if (!this.layout?.reply) return null;
+    const shown = this.turns()
+      .map((x) => x.el)
+      .filter(isShown);
+    return shown.length || resolve(this.layout.input) ? shown : null;
+  }
+
+  /** The column of the input box, for the conversation on a page not learned. */
+  private column(): Column | null {
+    const ed = this.editor();
+    if (!ed) return null;
+    const r = composerRect(ed);
+    return r.width ? { left: r.left, right: r.right } : null;
+  }
+
+  /** letters() of the conversation: its learned messages, else the text conversationText() finds. */
   private conversationLetters(): string {
-    const list = resolve(this.layout?.list);
-    const text = list ? [...treesUnder(list)].map((tree) => tree.textContent ?? "").join(" ") : conversationText();
+    const learned = this.learnedMessages();
+    const text = learned ? learned.map((el) => deepText(el)).join(" ") : conversationText(this.column());
     return conversationLettersOf(text);
   }
 
@@ -604,10 +662,18 @@ export class GenericPage implements Page {
     return location.host + this.address();
   }
 
-  /** The instructions in a message of the conversation (not in a chat list that names chats by their first message). */
+  /**
+   * The instructions in a message of the conversation: in one of its learned messages, else drawn whole in the
+   * conversation (not in a list of chats or a card that names a chat by its first message, nor in an old
+   * conversation kept hidden).
+   */
   instructionsOnPage(): boolean {
-    const list = resolve(this.layout?.list);
-    return (list ? textNodesWith(list, MARK.instructions) : textNodesIn(scan().trees, MARK.instructions)).some(inMessage);
+    const learned = this.learnedMessages();
+    if (learned) return learned.some((el) => deepText(el).includes(MARK.instructions));
+    const column = this.column();
+    // their first line and their last: a title or a card of a chat shows only the start of its first message
+    const shown = (mark: string) => textNodesIn(scan().trees, mark).some((n) => inMessage(n) && textInConversation(n, column));
+    return shown(MARK.instructions) && shown(MARK.instructionsEnd);
   }
 
   expect(text: string, given?: string): void {
@@ -710,8 +776,9 @@ export class GenericPage implements Page {
       if (!after || n <= (e.before.get(key) ?? 0)) continue;
       if (e.sent.includes(key)) {
         // the same text as in the message (its example): not an answer where it is in the message, before its end
-        end ??= e.end ? (textNodesIn(scan().trees, e.end).filter(inMessage).at(-1) ?? null) : null;
-        if (!end || b.el.compareDocumentPosition(end) & Node.DOCUMENT_POSITION_FOLLOWING) continue;
+        // the last place the message's end is, in the page's order (its trees are listed one after the other)
+        end ??= e.end ? (textNodesIn(scan().trees, e.end).filter(inMessage).sort(composedOrder).at(-1) ?? null) : null;
+        if (!end || composedOrder(b.el, end) < 0) continue;
       }
       out.push(b);
     }

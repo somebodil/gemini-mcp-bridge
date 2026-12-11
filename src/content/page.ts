@@ -153,6 +153,46 @@ export function shadowOf(el: Element): ShadowRoot | null {
   }
 }
 
+/** The nodes from the document down to `n`, through shadow roots (a shadow root between its host and what is in it). */
+function composedChain(n: Node): Node[] {
+  const out: Node[] = [];
+  for (let x: Node | null = n; x; x = x instanceof ShadowRoot ? x.host : x.parentNode) out.push(x);
+  return out.reverse();
+}
+
+/**
+ * Where `a` stands against `b` in the page (negative: before, positive: after), through shadow roots: an element's
+ * shadow root before its own children, the order the extension walks the page in. compareDocumentPosition tells
+ * nothing that holds between nodes of different shadow trees (a page that puts each message, and each code block in
+ * it, in a shadow root of its own).
+ */
+export function composedOrder(a: Node, b: Node): number {
+  if (a === b) return 0;
+  const ca = composedChain(a);
+  const cb = composedChain(b);
+  let i = 0;
+  while (i < ca.length && i < cb.length && ca[i] === cb[i]) i++;
+  // one holds the other: the one around comes first
+  if (i === ca.length) return -1;
+  if (i === cb.length) return 1;
+  const x = ca[i];
+  const y = cb[i];
+  if (x instanceof ShadowRoot) return -1;
+  if (y instanceof ShadowRoot) return 1;
+  return x.compareDocumentPosition(y) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1;
+}
+
+/**
+ * `el` is drawn: it has a box (not under display: none), or it has none of its own (display: contents) and something
+ * in it is drawn. Out of view (scrolled away) counts as drawn.
+ */
+export function isShown(el: Element): boolean {
+  if (el.getClientRects().length) return true;
+  if (getComputedStyle(el).display !== "contents") return false;
+  const sr = shadowOf(el);
+  return [...(sr ? sr.children : []), ...el.children].some(isShown);
+}
+
 const MONO = /mono|courier|consolas|menlo|monaco|code/i;
 
 /** Drawn in a monospace font: code. */

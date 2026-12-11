@@ -24,7 +24,7 @@
       // that is sent is the editor's model, which follows the box only after a MutationObserver ran.
       window.__sent = [];
       window.__replies = window.__replies || [];
-      const chat = document.getElementById("chat");
+      let chat = document.getElementById("chat");
       const ed = document.querySelector(".ql-editor");
       const sb = document.querySelector(".send-button");
       let model = "";
@@ -45,7 +45,8 @@
         ed.innerHTML = "<p><br></p>";
         model = "";
         addQuery(text);
-        if (!/\/app\/[0-9a-f]{8,}/.test(location.pathname)) history.pushState({}, "", "/app/0123456789abcdef");
+        // a new chat gets an id of its own (the first one 0123456789abcdef)
+        if (!/\/app\/[0-9a-f]{8,}/.test(location.pathname)) history.pushState({}, "", `/app/0123456789abcde${(15 + window.__chatGen).toString(16)}`);
         sb.classList.replace("submit", "stop");
         // the extension's test message (learning the page) gets the code block it asks for, as Gemini
         const test = text.match(/"gmb_test":\s*"([^"]+)"/);
@@ -62,6 +63,17 @@
         setTimeout(finish, window.__delay ?? 500);
       }
       window.__chatGen = 0;
+      // like New chat: back to /app with no messages; keep: the old conversation stays in the page, hidden
+      window.__newChat = ({ keep = false } = {}) => {
+        window.__chatGen++;
+        history.pushState({}, "", "/app");
+        if (keep) {
+          const fresh = document.createElement("div");
+          chat.style.display = "none";
+          chat.after(fresh);
+          chat = fresh;
+        } else chat.replaceChildren();
+      };
       // like opening another conversation from the sidebar: other address, other messages
       window.__openOld = (messages) => {
         window.__chatGen++;

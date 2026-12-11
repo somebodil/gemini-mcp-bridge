@@ -38,6 +38,14 @@
       //                language and a Copy button, line numbers): other elements, other text
       //   window.__switch(): another conversation opened from the list: the address changes at once, the other
       //                conversation (with an old call in it) is drawn 600 ms later
+      //   address      a chat at / gets its own address /c/<n> once its first reply is written (as gemini.google.com)
+      //   chats        a list of the chats left by a new chat, each item showing that chat's last message: "nav" (in
+      //                a <nav>), "div" (plain divs), "shadow" (a web component with its own shadow root), "cards"
+      //                (cards in the middle of the page, only while the new chat is empty, as a home page shows)
+      //   window.__newChat({ address, view, lateMs }): a new chat. address: "same" (stays) or "home" (goes to / at
+      //                once); view: "clear" (the turns are taken away), "keep" (the old turns stay in the page, hidden,
+      //                and the new chat gets a list of its own after them, of the same kind), "landing" (a greeting
+      //                stands where the list was until the first message); lateMs: the old turns stay drawn this long
       // Replies: window.__replies, one per message; the extension's test message gets the code block it asks for.
       const O = window.__opts || {};
       window.__sent = [];
@@ -77,6 +85,10 @@
         .people { position: fixed; bottom: 80px; left: 50%; border: 1px solid #aaa; background: #fff; padding: 4px; }
         .canvas { position: fixed; right: 0; top: 0; width: 260px; height: 80vh; overflow: auto; border-left: 1px solid #ccc;
           padding: 8px; box-sizing: border-box; white-space: pre-wrap; outline: none; }
+        .chats { position: fixed; right: 0; top: 0; width: 180px; padding: 8px; box-sizing: border-box; font-size: 12px; background: #f6f6f6; }
+        .chats .item { padding: 4px; border-bottom: 1px solid #ddd; }
+        .landing { max-width: 760px; margin: 0 auto; padding: 40px 16px; }
+        .landing .card { border: 1px solid #ccc; border-radius: 8px; padding: 8px; margin: 8px 0; }
       `;
 
       const host = document.getElementById("host");
@@ -86,7 +98,7 @@
       style.textContent = CSS;
       const app = document.createElement("div");
       app.className = "app";
-      const turnsEl = document.createElement("div");
+      let turnsEl = document.createElement("div");
       turnsEl.className = "turns";
       const composer = document.createElement("div");
       composer.className = "composer";
@@ -120,6 +132,58 @@
         doc.textContent = "Notes";
         app.append(doc);
       }
+      // the list of chats: the last message of each chat a new chat left
+      const chatItems = [];
+      let chatsEl = null;
+      if (O.chats === "nav" || O.chats === "div") {
+        chatsEl = document.createElement(O.chats);
+        chatsEl.className = "chats";
+        app.append(chatsEl);
+      } else if (O.chats === "shadow") {
+        customElements.define("chat-history", class extends HTMLElement {});
+        const host = document.createElement("chat-history");
+        const sr = host.attachShadow({ mode: "open" });
+        const st = document.createElement("style");
+        st.textContent = CSS;
+        chatsEl = document.createElement("div");
+        chatsEl.className = "chats";
+        sr.append(st, chatsEl);
+        app.append(host);
+      }
+      function drawChats() {
+        if (!chatsEl) return;
+        chatsEl.replaceChildren(
+          ...chatItems.map((text) => {
+            const d = document.createElement("div");
+            d.className = "item";
+            d.textContent = text;
+            return d;
+          }),
+        );
+      }
+      // a greeting (and on "cards" the chats as cards) where the list stands while a new chat is empty
+      let landing = null;
+      function showLanding() {
+        landing = document.createElement("div");
+        landing.className = "landing";
+        const hi = document.createElement("h2");
+        hi.textContent = "Hello, how can I help?";
+        landing.append(hi);
+        if (O.chats === "cards")
+          for (const text of chatItems) {
+            const c = document.createElement("div");
+            c.className = "card";
+            c.textContent = text;
+            landing.append(c);
+          }
+        turnsEl.replaceWith(landing);
+      }
+      function hideLanding() {
+        if (!landing) return;
+        landing.replaceWith(turnsEl);
+        landing = null;
+      }
+
       root.append(style, app, live);
 
       const turns = [];
@@ -401,6 +465,32 @@
         else answer(text);
       }
 
+      let chatNo = 0;
+      window.__newChat = ({ address = "same", view = "clear", lateMs = 0 } = {}) => {
+        gen = null;
+        writing = false;
+        update();
+        const last = turns.filter((t) => t.role === "user").at(-1);
+        if (last) chatItems.push(last.text);
+        if (address === "home") history.pushState(null, "", "/");
+        const fresh = () => {
+          drawChats();
+          turns.length = 0;
+          if (view === "keep") {
+            // the old list stays, hidden; the new chat's list is a new one of the same kind, after it
+            const old = turnsEl;
+            old.style.display = "none";
+            turnsEl = document.createElement("div");
+            turnsEl.className = "turns";
+            old.after(turnsEl);
+          }
+          draw();
+          if (view === "landing" || (O.chats === "cards" && chatItems.length)) showLanding();
+        };
+        if (lateMs) setTimeout(fresh, lateMs);
+        else fresh();
+      };
+
       window.__switch = () => {
         gen = null;
         writing = false;
@@ -416,6 +506,7 @@
       };
 
       function answer(text) {
+        hideLanding();
         turns.push({ role: "user", text });
         const test = text.match(/"gmb_test":\s*"([^"]+)"/);
         const reply = test ? `Here it is:\n\n\`\`\`json\n{"gmb_test": "${test[1]}"}\n\`\`\`` : (window.__replies.shift() ?? "Nothing more to say.");
@@ -452,6 +543,7 @@
             drawLast();
             writing = false;
             update();
+            if (O.address && location.pathname === "/") history.pushState(null, "", `/c/${++chatNo}`);
             if (O.swapLate)
               setTimeout(() => {
                 t.fancy = true;

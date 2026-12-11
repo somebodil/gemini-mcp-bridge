@@ -11,7 +11,7 @@
 
 import { LAYOUTS_KEY, loadLayouts, storeLayout, type Layout, type Locator, type Pattern } from "../shared/layouts.ts";
 import { problem, problemOnce } from "../shared/report.ts";
-import { deepElements, isOurs, nameOf, parentOf, shadowOf, treesUnder } from "./page.ts";
+import { deepElements, isOurs, isShown, nameOf, parentOf, shadowOf, treesUnder } from "./page.ts";
 
 export { ROLES, type Layout, type Locator, type Pattern, type Role } from "../shared/layouts.ts";
 
@@ -140,26 +140,42 @@ export function locatorOf(el: Element, fresh = false): Locator {
   return out;
 }
 
-/** The element of a locator, or null when the page has none (yet). */
+/**
+ * The element of a locator, or null when the page has none (yet). Where the page has more than one, the first that
+ * is drawn (isShown): a page may keep an old view in the page, hidden, and draw a new one of the same kind (a new
+ * chat beside the old one); else the first.
+ */
 export function resolve(loc: Locator | undefined): Element | null {
   if (!loc?.length) return null;
-  let tree: Tree = document;
-  let el: Element | null = null;
-  for (let i = 0; i < loc.length; i++) {
-    try {
-      el = tree.querySelector(loc[i]);
-    } catch (e) {
-      problemOnce(`A part of the learned layout is not a valid selector: ${loc[i]}`, e);
-      return null;
-    }
-    if (!el) return null;
-    if (i < loc.length - 1) {
+  let first: Element | null = null;
+  const find = (tree: Tree, i: number): Element | null => {
+    const one = tree.querySelector(loc[i]);
+    if (!one) return null;
+    const last = i === loc.length - 1;
+    // the first one, and only when it does not do, the others: most often there is one
+    const tryOne = (el: Element): Element | null => {
+      if (last) {
+        first ??= el;
+        return isShown(el) ? el : null;
+      }
       const sr = shadowOf(el);
-      if (!sr) return null;
-      tree = sr;
+      return sr ? find(sr, i + 1) : null;
+    };
+    const found = tryOne(one);
+    if (found) return found;
+    for (const el of tree.querySelectorAll(loc[i])) {
+      if (el === one) continue;
+      const other = tryOne(el);
+      if (other) return other;
     }
+    return null;
+  };
+  try {
+    return find(document, 0) ?? first;
+  } catch (e) {
+    problemOnce(`A part of the learned layout is not a valid selector: ${loc.join(" | ")}`, e);
+    return null;
   }
-  return el;
 }
 
 

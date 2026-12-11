@@ -1,0 +1,342 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>Enterprise-like chat</title>
+    <style>
+      body { margin: 0; font: 14px sans-serif; color: #111; background: #fff; }
+    </style>
+  </head>
+  <body>
+    <ucs-standalone-app></ucs-standalone-app>
+    <script>
+      // A chat page built the way public code that works with Gemini Enterprise describes that page (its element
+      // names and the way they nest); not a copy of it, which none of us has seen. Every part is a web component in
+      // an open shadow root of its own: the app, the list of chats (titled by their first message, in an element that
+      // is not a <nav>), the conversation (a scroller of turns, each with the question and the answer, the markdown
+      // of both in further shadow roots, a code block's <pre> in the shadow root of its own element), the search bar
+      // (a ProseMirror-like box two shadow roots down; the Submit button there only while it holds text, the Stop
+      // button only while the answer is written, a microphone button always; Enter sends).
+      //
+      // A new chat is a home page at /home/cid/<cid> with a greeting and a search bar of its own in place of the
+      // conversation; with the first message it becomes a conversation, at /home/cid/<cid>/r/session/<n>.
+      // Options (window.__opts): sessionAt "submit" (default) or "answer": when the address gets its session; keepOld:
+      // a new chat leaves the old conversation in the page, hidden; recent: the home page shows the chats' titles as
+      // cards under the search bar. window.__newChat() is the New chat button of the list.
+      const O = window.__opts || {};
+      window.__sent = [];
+      window.__replies = window.__replies || [];
+      const CID = "8f3e2d1a";
+      const HOME = `/home/cid/${CID}`;
+      let sessionNo = 0;
+
+      for (const name of [
+        "ucs-standalone-app",
+        "ucs-nav-panel",
+        "ucs-chat-landing",
+        "ucs-conversation",
+        "ucs-search-bar",
+        "ucs-prosemirror-editor",
+        "ucs-fast-markdown",
+        "ucs-summary",
+        "ucs-text-streamer",
+        "ucs-response-markdown",
+        "ucs-code-block",
+        "md-icon-button",
+        "md-filled-tonal-icon-button",
+      ])
+        customElements.define(name, class extends HTMLElement {});
+
+      function shadow(el, css, html = "") {
+        const r = el.attachShadow({ mode: "open" });
+        r.innerHTML = `<style>${css}</style>${html}`;
+        return r;
+      }
+
+      // -----------------------------------------------------------------------------------------------------
+      // The app: the list of chats on the left, the main panel
+
+      const app = document.querySelector("ucs-standalone-app");
+      const appRoot = shadow(
+        app,
+        `mat-sidenav { position: fixed; left: 0; top: 0; bottom: 0; width: 240px; display: block; background: #f3f4f6; }
+         #main-panel { margin-left: 240px; }
+         main { display: block; }`,
+        `<mat-sidenav class="mat-drawer mat-sidenav"><ucs-nav-panel></ucs-nav-panel></mat-sidenav><div id="main-panel"><main></main></div>`,
+      );
+      const main = appRoot.querySelector("main");
+      const navRoot = shadow(
+        appRoot.querySelector("ucs-nav-panel"),
+        `.new-chat { margin: 12px; } .conversation-list { padding: 0 8px; }
+         .list-item { display: block; width: 100%; text-align: left; border: 0; background: none; padding: 6px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }`,
+        `<button class="new-chat">New chat</button><div class="conversation-list"></div>`,
+      );
+      navRoot.querySelector(".new-chat").addEventListener("click", () => newChat());
+      const chatList = navRoot.querySelector(".conversation-list");
+      const titles = [];
+
+      function addToList(c) {
+        if (c.listed || !c.title) return;
+        c.listed = true;
+        titles.unshift(c.title);
+        const item = document.createElement("div");
+        item.className = "conversation";
+        item.innerHTML = `<button class="list-item"><span class="conversation-title"></span></button>`;
+        item.querySelector(".conversation-title").textContent = c.title;
+        chatList.prepend(item);
+      }
+
+      // -----------------------------------------------------------------------------------------------------
+      // The search bar
+
+      function mdButton(tag, cls, label, icon) {
+        const b = document.createElement(tag);
+        b.className = cls;
+        b.setAttribute("aria-label", label);
+        shadow(b, `button { border: 0; border-radius: 50%; width: 36px; height: 36px; cursor: pointer; }`, `<button aria-label="${label}"><span class="icon">${icon}</span></button>`);
+        return b;
+      }
+
+      let writing = false;
+      const bars = new Set();
+
+      function makeSearchBar() {
+        const bar = document.createElement("ucs-search-bar");
+        const r = shadow(
+          bar,
+          `.box { display: flex; gap: 6px; align-items: end; border: 1px solid #aaa; border-radius: 24px; padding: 8px 12px; background: #fff; }
+           ucs-prosemirror-editor { flex: 1; display: block; }`,
+          `<div class="box"><ucs-prosemirror-editor id="agent-search-prosemirror-editor"></ucs-prosemirror-editor><span class="buttons"></span></div>`,
+        );
+        const pmRoot = shadow(
+          r.querySelector("ucs-prosemirror-editor"),
+          `.ProseMirror { outline: none; min-height: 24px; max-height: 200px; overflow-y: auto; white-space: pre-wrap; }`,
+          `<div class="ProseMirror" contenteditable="true" role="textbox" aria-label="Ask Gemini Enterprise" translate="no"><p><br></p></div>`,
+        );
+        const ed = pmRoot.querySelector(".ProseMirror");
+        const buttons = r.querySelector(".buttons");
+        const mic = mdButton("md-icon-button", "send-button microphone", "Voice search", "mic");
+        buttons.append(mic);
+        let submit = null;
+        let stopBtn = null;
+        // the document's text: its paragraphs one per line (as a ProseMirror document gives it)
+        bar.text = () =>
+          [...ed.childNodes]
+            .map((p) => (p instanceof HTMLElement ? p.innerText : (p.textContent ?? "")).replace(/\u00a0/g, " ").replace(/\n$/, ""))
+            .join("\n")
+            .trim();
+        bar.clear = () => (ed.innerHTML = "<p><br></p>");
+        bar.refresh = () => {
+          if (writing) {
+            submit?.remove();
+            submit = null;
+            if (!stopBtn) {
+              stopBtn = mdButton("md-icon-button", "send-button stop", "Stop", "stop");
+              stopBtn.addEventListener("click", stop);
+              buttons.append(stopBtn);
+            }
+          } else {
+            stopBtn?.remove();
+            stopBtn = null;
+            if (bar.text() && !submit) {
+              submit = mdButton("md-filled-tonal-icon-button", "send-button submit", "Submit", "send");
+              submit.addEventListener("click", () => send(bar));
+              buttons.append(submit);
+            } else if (!bar.text()) {
+              submit?.remove();
+              submit = null;
+            }
+          }
+        };
+        ed.addEventListener("input", bar.refresh);
+        ed.addEventListener("keydown", (e) => {
+          if (e.key !== "Enter" || e.shiftKey || e.isComposing) return;
+          e.preventDefault();
+          send(bar);
+        });
+        bars.add(bar);
+        return bar;
+      }
+
+      const refreshBars = () => {
+        for (const b of bars) if (b.isConnected) b.refresh();
+      };
+
+      // -----------------------------------------------------------------------------------------------------
+      // The home page of a new chat, and the conversation
+
+      let landing = null;
+      let conv = null;
+      let bottomBar = null;
+
+      function showLanding() {
+        landing = document.createElement("ucs-chat-landing");
+        const r = shadow(
+          landing,
+          `.hello { max-width: 760px; margin: 18vh auto 0; padding: 0 16px; } h1 { font-weight: 400; }
+           .card { border: 1px solid #ddd; border-radius: 12px; padding: 8px 12px; margin: 8px 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }`,
+          `<div class="hello"><h1>Hello, how can I help?</h1><div class="bar"></div><div class="recent"></div></div>`,
+        );
+        r.querySelector(".bar").append(makeSearchBar());
+        if (O.recent)
+          for (const t of titles) {
+            const c = document.createElement("div");
+            c.className = "card";
+            c.textContent = t;
+            r.querySelector(".recent").append(c);
+          }
+        main.append(landing);
+      }
+
+      function showConversation() {
+        landing?.remove();
+        landing = null;
+        const el = document.createElement("ucs-conversation");
+        const r = shadow(
+          el,
+          `.chat-mode-scroller { height: calc(100vh - 110px); overflow-y: auto; }
+           .main { max-width: 760px; margin: 0 auto; padding: 16px; }
+           .turn { display: block; margin: 14px 0; }
+           .question-block { margin-left: auto; max-width: 70%; background: #eef; padding: 8px 12px; border-radius: 12px; }
+           pre { background: #111; color: #eee; padding: 8px; white-space: pre-wrap; }`,
+          `<div class="chat-mode-scroller"><div class="main"></div></div>`,
+        );
+        conv = { el, main: r.querySelector(".main"), turns: [], title: "", listed: false };
+        main.append(el);
+        bottomBar = document.createElement("div");
+        bottomBar.style.cssText = "position: fixed; left: 240px; right: 0; bottom: 16px;";
+        const inner = document.createElement("div");
+        inner.style.cssText = "max-width: 760px; margin: 0 auto; padding: 0 16px;";
+        inner.append(makeSearchBar());
+        bottomBar.append(inner);
+        main.append(bottomBar);
+      }
+
+      function markdown(md) {
+        const m = document.createElement("ucs-fast-markdown");
+        const r = shadow(m, `pre { background: #111; color: #eee; padding: 8px; white-space: pre-wrap; }`);
+        const doc = document.createElement("div");
+        doc.className = "markdown-document";
+        // a block still being written has no closing fence yet
+        md.split(/```([a-z]*)\n([\s\S]*?)(?:```|$)/).forEach((part, i, all) => {
+          if (i % 3 === 1) return;
+          if (i % 3 === 2) {
+            const cb = document.createElement("ucs-code-block");
+            const cr = shadow(cb, `pre { background: #111; color: #eee; padding: 8px; white-space: pre-wrap; }`);
+            const pre = document.createElement("pre");
+            const code = document.createElement("code");
+            code.textContent = part;
+            pre.append(code);
+            cr.append(pre);
+            doc.append(cb);
+          } else
+            for (const para of part.split(/\n{2,}/)) {
+              if (!para.trim()) continue;
+              const p = document.createElement("p");
+              p.textContent = para.trim();
+              doc.append(p);
+            }
+        });
+        r.append(doc);
+        m.markdown = md;
+        return m;
+      }
+
+      function answerEl(text) {
+        const s = document.createElement("ucs-summary");
+        const r = shadow(s, ``);
+        const streamer = document.createElement("ucs-text-streamer");
+        const rm = document.createElement("ucs-response-markdown");
+        rm.append(markdown(text));
+        streamer.append(rm);
+        r.append(streamer);
+        return s;
+      }
+
+      function turnEl(t) {
+        const d = document.createElement("div");
+        d.className = "turn";
+        const q = document.createElement("div");
+        q.className = "question-block";
+        q.append(markdown(t.q));
+        d.append(q, answerEl(t.a));
+        return d;
+      }
+
+      // -----------------------------------------------------------------------------------------------------
+      // Sending and answering
+
+      const toSession = () => {
+        if (location.pathname === HOME) history.pushState(null, "", `${HOME}/r/session/${++sessionNo}`);
+      };
+
+      let gen = null;
+
+      function send(bar) {
+        const text = bar.text();
+        if (!text || writing) return;
+        window.__sent.push(text);
+        bar.clear();
+        if (!conv) {
+          showConversation();
+          if (O.sessionAt !== "answer") toSession();
+        }
+        const c = conv;
+        if (!c.title) c.title = text.slice(0, 80);
+        const t = { q: text, a: "" };
+        c.turns.push(t);
+        t.el = turnEl(t);
+        c.main.append(t.el);
+        const test = text.match(/"gmb_test":\s*"([^"]+)"/);
+        const reply = test ? `Here it is:\n\n\`\`\`json\n{"gmb_test": "${test[1]}"}\n\`\`\`` : (window.__replies.shift() ?? "Nothing more to say.");
+        writing = true;
+        refreshBars();
+        const mine = (gen = {});
+        const steps = 5;
+        let i = 0;
+        const step = () => {
+          if (gen !== mine) return;
+          i++;
+          t.a = reply.slice(0, Math.ceil((reply.length * i) / steps));
+          // the answer's markdown drawn anew at each step
+          const rm = t.el.querySelector("ucs-summary").shadowRoot.querySelector("ucs-response-markdown");
+          rm.replaceChildren(markdown(t.a));
+          if (i < steps) return setTimeout(step, window.__stepMs ?? 150);
+          setTimeout(() => {
+            if (gen !== mine) return;
+            writing = false;
+            refreshBars();
+            if (O.sessionAt === "answer") toSession();
+            addToList(c);
+          }, 300);
+        };
+        setTimeout(step, window.__stepMs ?? 150);
+      }
+
+      function stop() {
+        gen = null;
+        writing = false;
+        refreshBars();
+      }
+
+      function newChat() {
+        gen = null;
+        writing = false;
+        if (conv) {
+          addToList(conv);
+          if (O.keepOld) conv.el.style.display = "none";
+          else conv.el.remove();
+          bottomBar?.remove();
+        }
+        conv = null;
+        bottomBar = null;
+        history.pushState(null, "", HOME);
+        showLanding();
+      }
+      window.__newChat = newChat;
+
+      if (location.pathname !== HOME) history.replaceState(null, "", HOME);
+      showLanding();
+    </script>
+  </body>
+</html>

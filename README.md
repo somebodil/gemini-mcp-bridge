@@ -143,7 +143,7 @@ What it learned is kept for the site (its address without the path) and used in 
 Either way:
 
 - Code blocks that were on the page before, or that are part of your own message, never run.
-- The instructions are sent again when they are not in the conversation, for example in a new chat at the same address. The conversation is the learned list of messages; not learned, the page without its lists of chats and menus (a list of chats may show the old chat's last message, and the new chat would look like the old one).
+- The instructions are sent again when they are not in the conversation, for example in a new chat at the same address. The conversation is what the page draws of the learned kinds of messages; not learned, what it draws in the column of the input box, outside menus and lists of chats. A list of chats may name a chat by its first message (the instructions) or show its last one, a new chat's first page may be built otherwise, and a page may keep the old conversation in the page, hidden: none of these make a new chat look like the old one.
 - There are no chips: the instructions and results stay visible as the page shows them.
 
 If it does not work on a page even after learning, click the corner button, then **Copy page structure**, and paste it into an [issue](https://github.com/somebodil/gemini-mcp-bridge/issues). It holds the page's element names, classes and labels, and the length of texts, but none of the texts themselves. Look it over before you post it: labels can hold the titles of your chats.
@@ -213,7 +213,7 @@ Read this before you use it: tools run by themselves unless you say otherwise.
 ## Limits
 
 - The extension reads and writes Gemini's page, which Google can change at any time. When Gemini changes its page, the extension may stop working until it is updated. All of what it relies on is in [`src/content/gemini.ts`](src/content/gemini.ts); for other pages, in [`src/content/generic.ts`](src/content/generic.ts).
-- Generic mode without learning guesses: a page whose send button has no name, or that shows code blocks without `<pre>`, `<code>` or a monospace font, needs to be learned. A learned page that changes how it looks needs to be learned again; the status line says so when it finds no reply. How a page is learned is in [`src/content/learn.ts`](src/content/learn.ts) and [`src/content/layout.ts`](src/content/layout.ts).
+- Generic mode without learning guesses: a page whose send button has no name, or that shows code blocks without `<pre>`, `<code>` or a monospace font, needs to be learned. So does a page that keeps the same address for a new chat and shows the old chat's last message in the middle of the new chat's first page (as a card): not learned, the new chat looks like the old one there, and gets no instructions. A learned page that changes how it looks needs to be learned again; the status line says so when it finds no reply. How a page is learned is in [`src/content/learn.ts`](src/content/learn.ts) and [`src/content/layout.ts`](src/content/layout.ts).
 - Gemini follows the protocol well, but it is a protocol in text: now and then Gemini writes a call in the wrong shape, or forgets the instructions in a very long conversation. A call it cannot read gets an error back, so that Gemini can write it again. When the tool list changes, the next message carries the new list.
 - At most 10 calls of one reply run, one after the other, except calls in a row of tools that only read (their server says so) and run without asking: those run side by side. Their results go back in one message, in order. The instructions tell Gemini so; a call after the 10th gets an error back, and Gemini asks for it in its next reply.
 - A results message holds 20,000 characters by default (*Behavior* in the options), shared by its results. A longer result is cut in the middle: its start and its end stay, with a line that says how much is missing. The instructions tell Gemini so, and to ask for the missing part by itself: local-mcp-bridge-server saves the whole output of a long command to a file and names it in the result, and numbers the lines `read_file` shows.
@@ -230,7 +230,7 @@ The extension sends nothing to its developer or to anyone else: see [PRIVACY.md]
 npm install
 npm run check     # types, lint, unit tests (the MCP client against servers made with the official SDK)
 npm run build     # dist/extension: load it with "Load unpacked"
-npm run e2e       # a test build in Chromium against a mock of Gemini's page and two mocks of other chat pages, built unlike each other
+npm run e2e       # a test build in Chromium against a mock of Gemini's page and mocks of other chat pages built unlike each other: one made to trip the extension up, one built the way public code that works with Gemini Enterprise describes its page (served at its address)
 npm run e2e:live  # against the real gemini.google.com, signed out (also as an unknown page, learned first)
 node e2e/obey.ts  # how often each Gemini model follows the instructions (after changing their wording)
 node e2e/edit.ts  # how often each Gemini model writes an edit_file that changes the file right
