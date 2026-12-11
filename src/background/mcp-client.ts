@@ -43,8 +43,18 @@ interface JsonRpcMessage {
   error?: { code: number; message: string; data?: unknown };
 }
 
+/**
+ * A fetch that fails sooner than this after it was sent did not reach the server (nothing listens there); one that
+ * fails later lost its connection on the way, and the server may have done what it asked.
+ */
+const LOST_AFTER_MS = 1000;
+
+/**
+ * Why a request failed. "network": the server could not be reached, so nothing it was asked was done; "lost": the
+ * connection closed after the request was sent, so it may have been done, in part or in whole.
+ */
 export class McpError extends Error {
-  readonly kind: "http" | "rpc" | "network" | "timeout" | "protocol";
+  readonly kind: "http" | "rpc" | "network" | "lost" | "timeout" | "protocol";
   readonly status?: number;
   constructor(kind: McpError["kind"], message: string, status?: number) {
     super(message);
@@ -192,7 +202,7 @@ export class McpClient {
   }
 
   private async requestOnce(id: number, method: string, params: unknown, timeoutMs: number, signal?: AbortSignal): Promise<unknown> {
-    const { res, done } = await this.post({ jsonrpc: "2.0", id, method, params }, timeoutMs, signal);
+    const { res, done, sent } = await this.post({ jsonrpc: "2.0", id, method, params }, timeoutMs, signal);
     let message: JsonRpcMessage | undefined;
     try {
       const sid = res.headers.get("mcp-session-id");
@@ -201,11 +211,20 @@ export class McpClient {
       if (type.includes("text/event-stream")) {
         message = await this.readStream(res, id);
       } else {
-        const body = (await res.json().catch(() => {
-          throw new McpError("protocol", `The server's answer to ${method} is not JSON.`);
-        })) as JsonRpcMessage | JsonRpcMessage[];
+        const raw = await res.text();
+        let body: JsonRpcMessage | JsonRpcMessage[];
+        try {
+          body = JSON.parse(raw) as JsonRpcMessage | JsonRpcMessage[];
+        } catch {
+          throw new McpError("protocol", `The server's answer to ${method} is not JSON: ${raw.slice(0, 200)}`);
+        }
         message = (Array.isArray(body) ? body : [body]).find((m) => m.id === id);
       }
+    } catch (e) {
+      // a timeout or a cancel fails the read with its McpError; anything else is the connection going while the
+      // answer came in
+      if (e instanceof McpError) throw e;
+      throw this.failedFetch(method, sent, e, true);
     } finally {
       done();
     }
@@ -214,8 +233,22 @@ export class McpClient {
     return message.result;
   }
 
-  /** Sends one message. `done` must be called when the answer has been read: it stops the timer. */
-  private async post(body: JsonRpcMessage, timeoutMs: number, signal?: AbortSignal): Promise<{ res: Response; done: () => void }> {
+  /**
+   * Why a fetch failed, from how long after it was sent: at once, the server was not reached (the request was not
+   * done); later, or while the answer came in, the connection closed under it (it may have been done).
+   */
+  private failedFetch(method: string | undefined, sent: number, e: unknown, reading = false): McpError {
+    const ms = Date.now() - sent;
+    const why = e instanceof Error ? e.message : String(e);
+    if (!reading && ms < LOST_AFTER_MS) return new McpError("network", `Cannot reach ${this.url} (${why}, ${ms} ms after it was sent). Is the local server running?`);
+    return new McpError(
+      "lost",
+      `The connection to ${this.url} closed ${(ms / 1000).toFixed(1)} s after ${method ?? "the message"} was sent, ${reading ? "while its answer came in" : "before its answer"} (${why}).`,
+    );
+  }
+
+  /** Sends one message. `done` must be called when the answer has been read: it stops the timer. `sent`: when. */
+  private async post(body: JsonRpcMessage, timeoutMs: number, signal?: AbortSignal): Promise<{ res: Response; done: () => void; sent: number }> {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(new McpError("timeout", `No answer within ${Math.round(timeoutMs / 1000)} s.`)), timeoutMs);
     const onAbort = () => ctrl.abort(new McpError("network", "Cancelled."));
@@ -225,12 +258,13 @@ export class McpClient {
       signal?.removeEventListener("abort", onAbort);
     };
     let res: Response;
+    const sent = Date.now();
     try {
       res = await this.fetchFn(this.url, { method: "POST", headers: this.baseHeaders(), body: JSON.stringify(body), signal: ctrl.signal });
     } catch (e) {
       done();
       if (ctrl.signal.reason instanceof McpError) throw ctrl.signal.reason;
-      throw new McpError("network", `Cannot reach ${this.url} (${e instanceof Error ? e.message : String(e)}). Is the local server running?`);
+      throw this.failedFetch(body.method, sent, e);
     }
     if (!res.ok) {
       done();
@@ -242,7 +276,7 @@ export class McpClient {
       const hint = refused ? " The server is running, but did not take the token. Check the token in the extension's options: it must be the server's (shown again by: npx local-mcp-bridge-server token)." : "";
       throw new McpError("http", `HTTP ${res.status}${text ? `: ${text}` : ""}.${hint}`, res.status);
     }
-    return { res, done };
+    return { res, done, sent };
   }
 
   /** Reads an SSE answer until the response with `id` arrives; answers the server's own requests on the way. */
@@ -269,10 +303,8 @@ export class McpClient {
           if (msg.method && msg.id !== undefined && msg.id !== null) void this.answerServerRequest(msg);
         }
       }
-    } catch (e) {
-      if (e instanceof McpError) throw e;
-      throw new McpError("network", `The stream broke off (${e instanceof Error ? e.message : String(e)}).`);
     } finally {
+      // a stream that broke off fails the read: requestOnce says the connection closed while the answer came in
       reader.cancel().catch(() => undefined);
     }
   }

@@ -105,6 +105,11 @@ function advice(e: unknown): string {
   if (!(e instanceof McpError)) return "";
   if (refusedToken(e)) return " The call did not run. You cannot fix this: tell the user what the error says, and call again when they say it is fixed.";
   if (e.kind === "network") return " The call did not run. You cannot fix this: tell the user that the local MCP server does not answer (it is started with: npx local-mcp-bridge-server --home .gemini --instructions GEMINI.md), and call again when they say it runs.";
+  if (e.kind === "lost")
+    return (
+      " The server got the call, so it may have run, in part or in whole: check what it did (the files, the state it changes) before you call it again, and do not run it again blindly. " +
+      "If the next call cannot reach the server either, tell the user that the local MCP server stopped (it is started with: npx local-mcp-bridge-server --home .gemini --instructions GEMINI.md)."
+    );
   if (e.kind === "timeout")
     return " The tool was told to stop. If the work takes this long, do it in smaller steps, or start it in the background and look at its output with another call; the user can also raise the call timeout in the extension's options.";
   return "";
@@ -151,11 +156,13 @@ async function getState(refresh: boolean, withHidden: boolean): Promise<BridgeSt
  */
 async function callTool(name: string, args: Record<string, unknown>, approved: boolean, signal: AbortSignal): Promise<CallReply> {
   const started = Date.now();
+  /** What the console line of a failed call says besides its text: where it went, with what time limit, when. */
+  const context: Record<string, unknown> = { startedAt: new Date(started).toISOString() };
   const reply = (ok: boolean, text: string, needsApproval = false, error?: unknown): CallReply => {
     const r: CallReply = { ok, text, durationMs: Date.now() - started, ...(needsApproval ? { needsApproval } : {}) };
-    // the service worker's console (chrome://extensions, "service worker") shows why a call failed
-    if (!ok && !needsApproval && !signal.aborted)
-      problem(`${name} failed (${r.durationMs} ms): ${text}`, { arguments: args, ...(error === undefined ? {} : { error }) });
+    // the service worker's console (chrome://extensions, "service worker" and "Errors") shows why a call failed,
+    // with all it was given
+    if (!ok && !needsApproval && !signal.aborted) problem(`${name} failed (${r.durationMs} ms): ${text}`, { arguments: args, ...context, ...(error === undefined ? {} : { error }) });
     return r;
   };
   const settings = await loadSettings();
@@ -181,11 +188,12 @@ async function callTool(name: string, args: Record<string, unknown>, approved: b
   if (!c) return reply(false, `The MCP server that has ${name} is not connected now, so the call did not run. Tell the user (the local server is started with: npx local-mcp-bridge-server --home .gemini --instructions GEMINI.md), and call again when they say it runs.`);
   // the page may have gone while the lists were fetched
   if (signal.aborted) return reply(false, "Cancelled.");
+  Object.assign(context, { server: c.config.url, tool: tool.original, callTimeoutSec: settings.callTimeoutSec });
   try {
     const r = await c.client.callTool(tool.original, args, settings.callTimeoutSec * 1000, signal);
     return reply(!r.isError, resultToText(r));
   } catch (e) {
-    if (e instanceof McpError && (e.kind === "network" || e.kind === "http")) c.status = "error";
+    if (e instanceof McpError && (e.kind === "network" || e.kind === "lost" || e.kind === "http")) c.status = "error";
     return reply(false, `${e instanceof Error ? e.message : String(e)}${advice(e)}`, false, e);
   }
 }

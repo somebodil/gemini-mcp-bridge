@@ -487,7 +487,9 @@ export function startBridge(page: Page): () => void {
         const rows = it.card.setCalls(it.calls, it.problems, "waiting");
         for (const p of it.problems) {
           // in the DevTools console of the page, whether or not gmb-debug is on
-          problem(`A call in the reply could not be read: ${p.error}\nThe reply wrote:\n${p.snippet}`);
+          // with all of what was read for it, for a report: the AI is sent only the part around where it went wrong
+          const all = p.source !== undefined && p.source.trim() !== p.snippet ? [`All of it (${p.source.length.toLocaleString("en-US")} characters):\n${p.source}`] : [];
+          problem(`A call in the reply could not be read: ${p.error}\nThe reply wrote:\n${p.snippet}`, ...all);
           steps.push({ problem: unreadable(p) });
         }
         it.calls.forEach((call, k) => steps.push({ call, row: rows[k] }));

@@ -84,7 +84,7 @@ describe("failures", () => {
 
   it("says when nothing listens", async () => {
     const c = new McpClient({ url: "http://127.0.0.1:1/mcp" });
-    await assert.rejects(c.connect(2000), (e: unknown) => e instanceof McpError && e.kind === "network" && /local server running/.test(e.message));
+    await assert.rejects(c.connect(2000), (e: unknown) => e instanceof McpError && e.kind === "network" && /ms after it was sent\)\. Is the local server running\?$/.test(e.message));
   });
 
   it("tells the server when a call is cancelled, and stops waiting", async () => {
@@ -198,6 +198,29 @@ describe("protocol details", () => {
       await assert.rejects(c.callTool("t", {}, 5000), /HTTP 400: .*Parse error: Invalid JSON/);
       assert.equal(errors.mock.callCount(), 1);
       assert.match(String(errors.mock.calls[0].arguments[0]), /^\[MCP Bridge\] http:\/\/127\.0\.0\.1:\d+\/mcp answered tools\/call with HTTP 400: .*Parse error: Invalid JSON/);
+    } finally {
+      s.close();
+    }
+  });
+
+  it("tells a connection that closed under a call from a server that is not there: the call may have run", async () => {
+    const s = await rawServer((m, res) => {
+      if (m.method === "tools/list") return void res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ jsonrpc: "2.0", id: m.id, result: { tools: [] } }));
+      // the call is taken, and the connection goes before the answer, or while it comes
+      if (m.params?.name === "early") return void setTimeout(() => res.socket?.destroy(), 1200);
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      res.write(": started\n\n");
+      setTimeout(() => res.socket?.destroy(), 100);
+    });
+    try {
+      const c = new McpClient({ url: s.url });
+      await c.listTools();
+      await assert.rejects(c.callTool("early", {}, 5000), (e: unknown) => {
+        assert.ok(e instanceof McpError && e.kind === "lost", String(e));
+        assert.match(e.message, /^The connection to http:\/\/127\.0\.0\.1:\d+\/mcp closed 1\.\d s after tools\/call was sent, before its answer \(/);
+        return true;
+      });
+      await assert.rejects(c.callTool("late", {}, 5000), (e: unknown) => e instanceof McpError && e.kind === "lost" && / while its answer came in \(/.test(e.message));
     } finally {
       s.close();
     }

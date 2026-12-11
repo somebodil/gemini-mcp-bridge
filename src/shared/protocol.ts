@@ -264,6 +264,8 @@ export interface ParseProblem {
   /** What Gemini wrote, shortened, so that the error sent back shows it what went wrong. */
   snippet: string;
   error: string;
+  /** All of what was read for it (the call, or the rest of the block), with where JSON.parse stopped: for the console. */
+  source?: string;
 }
 
 export interface ParseResult {
@@ -310,7 +312,7 @@ function readCalls(text: string, result: ParseResult, inBlock: boolean): void {
     let start = m.index - 1;
     while (start >= next && /\s/.test(text[start])) start--;
     if (start < next || text[start] !== "{") {
-      if (inBlock) result.problems.push({ snippet: shorten(text.slice(next)), error: `"${CALL_KEY}" must open its object, as its only key.` });
+      if (inBlock) result.problems.push({ snippet: shorten(text.slice(next)), error: `"${CALL_KEY}" must open its object, as its only key.`, source: text.slice(next) });
       continue;
     }
     const end = matchBrace(text, start);
@@ -325,6 +327,7 @@ function readCalls(text: string, result: ParseResult, inBlock: boolean): void {
       const known = Number.isInteger(at);
       result.problems.push({
         snippet: known ? around(source, at) : shorten(source),
+        source: known ? `${source.slice(0, at)}${STOPPED}${source.slice(at)}` : source,
         error: `JSON.parse cannot read the call: ${errorText(e)}. ${known ? badEscape(source, at) : ""}${HOW} ${OR_AS_IT_IS}`,
       });
       return;
@@ -332,13 +335,13 @@ function readCalls(text: string, result: ParseResult, inBlock: boolean): void {
     const call = toCall(value[CALL_KEY]);
     next = end + 1;
     if (typeof call === "string") {
-      result.problems.push({ snippet: shorten(source), error: call });
+      result.problems.push({ snippet: shorten(source), error: call, source });
       continue;
     }
     const after = textsAfter(call, text, next, inBlock);
     if (typeof after === "string") {
       // what follows is the text meant for the call, not calls of its own
-      result.problems.push({ snippet: shorten(source), error: after });
+      result.problems.push({ snippet: shorten(source), error: after, source });
       return;
     }
     result.calls.push(call);
@@ -486,11 +489,14 @@ function shorten(s: string, n = 300): string {
   return t.length > n ? `${t.slice(0, n)}...` : t;
 }
 
+/** The mark of where JSON.parse stopped. */
+const STOPPED = "<<JSON.parse stopped here>>";
+
 /** The text around `at`, with a mark there. */
 function around(s: string, at: number, n = 150): string {
   const a = Math.max(0, at - n);
   const b = Math.min(s.length, at + n);
-  return `${a > 0 ? "..." : ""}${s.slice(a, at)}<<JSON.parse stopped here>>${s.slice(at, b)}${b < s.length ? "..." : ""}`;
+  return `${a > 0 ? "..." : ""}${s.slice(a, at)}${STOPPED}${s.slice(at, b)}${b < s.length ? "..." : ""}`;
 }
 
 /** What JSON takes after a backslash in a string: anything else there stops JSON.parse. */
