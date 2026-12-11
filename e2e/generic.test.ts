@@ -46,6 +46,8 @@ interface ChatOptions {
   blocksAtEnd?: boolean;
   /** The stop button stays this long after the last word of a reply. */
   lingerMs?: number;
+  /** A list of the chats left by a new chat, each with its last message, in this element beside the log. */
+  chatList?: "nav" | "div";
 }
 
 async function withChat(replies: string[], fn: (m: Mock) => Promise<void>, opts: ChatOptions = {}): Promise<void> {
@@ -56,11 +58,11 @@ async function withChat(replies: string[], fn: (m: Mock) => Promise<void>, opts:
   });
   try {
     await page.addInitScript(
-      ([r, i, ms, n, end, linger]) => {
+      ([r, i, ms, n, end, linger, list]) => {
         localStorage.setItem("gmb-debug", "1");
-        Object.assign(window, { __replies: r, __initial: i, __stepMs: ms, __steps: n, __blocksAtEnd: end, __lingerMs: linger });
+        Object.assign(window, { __replies: r, __initial: i, __stepMs: ms, __steps: n, __blocksAtEnd: end, __lingerMs: linger, __chatList: list });
       },
-      [replies, opts.initial ?? [], opts.stepMs ?? 150, opts.steps ?? 4, opts.blocksAtEnd ?? false, opts.lingerMs ?? 500] as const,
+      [replies, opts.initial ?? [], opts.stepMs ?? 150, opts.steps ?? 4, opts.blocksAtEnd ?? false, opts.lingerMs ?? 500, opts.chatList ?? null] as const,
     );
     await page.goto("https://chat.example.test/");
     assert.equal(await h.toggle(page), true);
@@ -183,6 +185,25 @@ describe("generic mode", () => {
       assert.equal(s[1], "second");
       assert.ok(s[2].startsWith(MARK.instructions), s[2].slice(0, 60));
     }));
+
+  it("sends the instructions again in a new chat at the same address, also when a list of chats shows the last message", () =>
+    withChat(
+      ["Hello.", "Hi.", "Hey."],
+      async (m) => {
+        await say(m.page, "first question");
+        await waitLog(m, /answer without calls/);
+        await say(m.page, "a second question here");
+        await waitLog(m, /answer without calls/, 2);
+        await m.page.evaluate(() => (window as unknown as MockWindow).__newChat());
+        await m.page.locator("nav.chats").getByText("a second question here").waitFor();
+        await say(m.page, "third");
+        await waitSent(m.page, 3);
+        const s = await sent(m.page);
+        assert.equal(s[1], "a second question here");
+        assert.ok(s[2].startsWith(MARK.instructions), s[2].slice(0, 60));
+      },
+      { chatList: "nav" },
+    ));
 
   it("never runs the calls already on the page, also when the page draws them anew", async () => {
     await h.setSettings(auto("run_command"));

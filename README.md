@@ -143,7 +143,7 @@ What it learned is kept for the site (its address without the path) and used in 
 Either way:
 
 - Code blocks that were on the page before, or that are part of your own message, never run.
-- The instructions are sent again when they are not on the page, for example in a new chat at the same address.
+- The instructions are sent again when they are not in the conversation, for example in a new chat at the same address. The conversation is the learned list of messages; not learned, the page without its lists of chats and menus (a list of chats may show the old chat's last message, and the new chat would look like the old one).
 - There are no chips: the instructions and results stay visible as the page shows them.
 
 If it does not work on a page even after learning, click the corner button, then **Copy page structure**, and paste it into an [issue](https://github.com/somebodil/gemini-mcp-bridge/issues). It holds the page's element names, classes and labels, and the length of texts, but none of the texts themselves. Look it over before you post it: labels can hold the titles of your chats.

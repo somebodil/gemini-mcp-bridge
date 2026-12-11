@@ -8,9 +8,10 @@
 // text and notes the last code block; a block counts as new only when it comes after that one and its text is
 // on the page more often than before. Blocks that are in the message itself (the example in the instructions)
 // never count. A page that draws its messages anew, or older messages that load while scrolling up, add no new
-// blocks. When the address changes, the conversation is the same while the page still shows the message that
-// went out (a new chat may get its address only as its answer is written); otherwise the other chat's blocks
-// count as there before.
+// blocks. When the address changes, the conversation is the same while it still shows the message that went out
+// (a new chat may get its address only as its answer is written); otherwise the other chat's blocks count as there
+// before. The conversation is the learned list of messages, else the page without its lists of chats and menus: a
+// list of chats may show a chat's last message, in a new chat too.
 //
 // Once the user taught the extension the page (learn.ts), it goes by what it learned where the page has it: the
 // learned input box, send button and writing indicator, and the answer is the learned kind of reply right after
@@ -39,6 +40,7 @@ import {
   shadowOf,
   sleep,
   STOP,
+  treesUnder,
   typeText,
   usable,
   valueOf,
@@ -115,16 +117,51 @@ function pageText(): string {
     .join(" ");
 }
 
-let pageLettersOf: { text: string; letters: string } | null = null;
+/**
+ * letters() of a text, kept while that text stays the same: on a long conversation it takes milliseconds, and after
+ * the address changed it is asked at each tick for seconds (sameConversation).
+ */
+function keptLetters(): (text: string) => string {
+  let kept: { text: string; letters: string } | null = null;
+  return (text) => {
+    if (kept?.text !== text) kept = { text, letters: letters(text) };
+    return kept.letters;
+  };
+}
+
+const pageLettersOf = keptLetters();
+const conversationLettersOf = keptLetters();
+
+/** letters() of the page's text. */
+function pageLetters(): string {
+  return pageLettersOf(pageText());
+}
 
 /**
- * letters() of the page's text, kept while that text stays the same: on a long conversation it takes milliseconds,
- * and after the address changed it is asked at each tick for seconds (sameConversation).
+ * Where the conversation is not, on a page not learned: a list of chats (it names chats by their first message, and
+ * may show their last one) and menus, and the page's code. Links stay: a message may end in an address the page
+ * made a link of.
  */
-function pageLetters(): string {
-  const text = pageText();
-  if (pageLettersOf?.text !== text) pageLettersOf = { text, letters: letters(text) };
-  return pageLettersOf.letters;
+const NOT_CONVERSATION = "script, style, noscript, template, title, nav, aside, [role=navigation], [role=menu], [role=listbox]";
+
+/** `el` is in NOT_CONVERSATION, also through the shadow roots it is in. */
+function outsideConversation(el: Element): boolean {
+  for (let e: Element | null = el; e; e = parentOf(e)) if (e.matches(NOT_CONVERSATION)) return true;
+  return false;
+}
+
+/** The text of the page outside NOT_CONVERSATION, shadow roots included. */
+function conversationText(): string {
+  const parts: string[] = [];
+  for (const tree of scan().trees) {
+    if (tree instanceof ShadowRoot && outsideConversation(tree.host)) continue;
+    const walker = document.createTreeWalker(tree, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
+      acceptNode: (n) => (n instanceof Element ? (n.matches(NOT_CONVERSATION) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_SKIP) : NodeFilter.FILTER_ACCEPT),
+    });
+    for (let n = walker.nextNode(); n; n = walker.nextNode()) parts.push((n as Text).data);
+    parts.push(" ");
+  }
+  return parts.join("");
 }
 
 /** Where text is not a message: the page's code, and its menus (a chat list names chats by their first message). */
@@ -549,8 +586,18 @@ export class GenericPage implements Page {
   sameConversation(): boolean {
     const known = this.tails.filter((t) => t.length >= 8);
     if (!known.length) return false;
-    const text = pageLetters();
+    // what the page does not show, the conversation does not either: the page's text is far quicker to read
+    const page = pageLetters();
+    if (!known.some((t) => page.includes(t))) return false;
+    const text = this.conversationLetters();
     return known.some((t) => text.includes(t));
+  }
+
+  /** letters() of the conversation: the learned list of messages where the page has it, else conversationText(). */
+  private conversationLetters(): string {
+    const list = resolve(this.layout?.list);
+    const text = list ? [...treesUnder(list)].map((tree) => tree.textContent ?? "").join(" ") : conversationText();
+    return conversationLettersOf(text);
   }
 
   givenKey(): string | null {

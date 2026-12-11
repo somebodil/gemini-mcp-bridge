@@ -32,23 +32,23 @@ beforeEach(async () => {
   h.calls.length = 0;
 });
 
-type MockWindow = { __sent: string[]; __replyClass?: string; __flows: string[] };
+type MockWindow = { __sent: string[]; __replyClass?: string; __flows: string[]; __newChat(): void };
 
 interface Chat {
   page: Page;
   logs: string[];
 }
 
-async function open(opts: { replies?: string[]; unnamed?: boolean } = {}): Promise<Chat> {
+async function open(opts: { replies?: string[]; unnamed?: boolean; chatList?: "nav" | "div" } = {}): Promise<Chat> {
   const page = await h.context.newPage();
   const logs: string[] = [];
   page.on("console", (msg) => {
     if (msg.text().startsWith("[gmb]")) logs.push(msg.text());
   });
   await page.addInitScript(
-    ([replies, unnamed]) => {
+    ([replies, unnamed, list]) => {
       localStorage.setItem("gmb-debug", "1");
-      Object.assign(window, { __replies: replies, __stepMs: 300, __unnamed: unnamed, __flows: [] });
+      Object.assign(window, { __replies: replies, __stepMs: 300, __unnamed: unnamed, __chatList: list, __flows: [] });
       // every state of the status line, in order: its text, then its notes
       const flows = (window as unknown as { __flows: string[] }).__flows;
       const note = (root: ShadowRoot) => {
@@ -63,7 +63,7 @@ async function open(opts: { replies?: string[]; unnamed?: boolean } = {}): Promi
         new MutationObserver(() => note(root)).observe(root, { childList: true, subtree: true, characterData: true });
       }, 20);
     },
-    [opts.replies ?? [], opts.unnamed ?? false] as const,
+    [opts.replies ?? [], opts.unnamed ?? false, opts.chatList ?? null] as const,
   );
   await page.goto(`${SITE}/`);
   assert.equal(await h.toggle(page), true);
@@ -81,10 +81,10 @@ const waitSent = (page: Page, n: number) => page.waitForFunction((k) => (window 
 const flows = (page: Page) => page.evaluate(() => (window as unknown as MockWindow).__flows);
 const flowBox = (page: Page) => page.locator("gmb-status .flow");
 
-async function waitLog(c: Chat, pattern: RegExp, timeout = 20_000): Promise<void> {
+async function waitLog(c: Chat, pattern: RegExp, times = 1, timeout = 20_000): Promise<void> {
   const end = Date.now() + timeout;
-  while (!c.logs.some((l) => pattern.test(l))) {
-    if (Date.now() > end) throw new Error(`no log ${pattern}; got:\n${c.logs.join("\n")}`);
+  while (c.logs.filter((l) => pattern.test(l)).length < times) {
+    if (Date.now() > end) throw new Error(`no log ${pattern} x${times}; got:\n${c.logs.join("\n")}`);
     await new Promise((r) => setTimeout(r, 50));
   }
 }
@@ -138,6 +138,31 @@ describe("generic mode, learned", () => {
       ]);
       // and it goes away
       await flowBox(c.page).waitFor({ state: "detached", timeout: 10_000 });
+    } finally {
+      await c.page.close();
+    }
+  });
+
+  it("a new chat at the same address gets the instructions again: only the learned list of messages tells the conversation", async () => {
+    // the list of chats is a plain element: only what was learned tells it from the conversation
+    const c = await open({ replies: ["Hello.", "Hi.", "Hey."], chatList: "div" });
+    try {
+      await learn(c.page);
+      await closeResults(c.page);
+      for (const [i, text] of ["first question", "a second question here"].entries()) {
+        await type(c.page, text);
+        await c.page.keyboard.press("Enter");
+        await waitLog(c, /answer without calls/, i + 1);
+      }
+      await c.page.evaluate(() => (window as unknown as MockWindow).__newChat());
+      await c.page.locator("div.chats").getByText("a second question here").waitFor();
+      await type(c.page, "third");
+      await c.page.keyboard.press("Enter");
+      await waitSent(c.page, 4);
+      const s = await sent(c.page);
+      assert.ok(s[1].startsWith(MARK.instructions), s[1].slice(0, 60));
+      assert.equal(s[2], "a second question here");
+      assert.ok(s[3].startsWith(MARK.instructions), s[3].slice(0, 60));
     } finally {
       await c.page.close();
     }
