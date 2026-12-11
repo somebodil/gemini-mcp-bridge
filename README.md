@@ -69,7 +69,7 @@ cd myproject && npx local-mcp-bridge-server --home .gemini --instructions GEMINI
 The first start makes a config file with a random token and prints what the extension needs:
 
 ```
-local-mcp-bridge-server 0.14.0
+local-mcp-bridge-server 0.15.0
   URL:    http://127.0.0.1:7341/mcp
   Token:  3q2-...
   Config: /home/you/.config/local-mcp-bridge-server/config.json (new)
@@ -120,6 +120,8 @@ Open [Gemini](https://gemini.google.com/app) and click the extension's icon: **O
 With local-mcp-bridge-server (0.12.0 and later), Gemini is told where its own folder on your computer is (`~/.gemini`, the one Gemini CLI uses) and gets its instruction files from the first message: `GEMINI.md` of that folder and of the working folder, as they are now, with the files they import with `@`. The server reads them and says so in what it tells about itself, which the extension puts into the instructions as it is: see [The AI's own folder, instructions and skills](https://github.com/somebodil/local-mcp-bridge-server#the-ais-own-folder-instructions-and-skills) there, also for how to leave them out. The extension does so on every chat page, gemini.google.com or another: the AI of a page is taken to be Gemini.
 
 With 0.14.0 and later, the folder and the name of the file are the ones the server is started with, `--home .gemini --instructions GEMINI.md` for Gemini: it does not start without them. Gemini also gets the name and the description of each of its skills (`skills/<name>/SKILL.md` in that folder and in the working folder), and reads the whole `SKILL.md` of the one that fits when it needs it.
+
+With 0.15.0 and later, `--hooks <file or folder>` names hooks for Gemini to keep. A chat page runs no hooks, and neither does the server. Instead, Gemini gets the hook files as they are when the conversation starts, with the rule that they hold for each of its calls, as if they ran: it makes no call they would block. This is a rule Gemini is given, not a lock: for a call that must never run, set its tool to *Ask*. See [Hooks](https://github.com/somebodil/local-mcp-bridge-server#hooks) there.
 
 With 0.13.0 and later, the server also names the files and folders of the working folder (at most 150, four levels deep), so that Gemini reads the ones it needs at once instead of listing folders first. The names are those of when the conversation started: a file made or deleted later is no reason for the extension to send anything (the tools did not change), and Gemini lists the folder when it needs to know.
 
