@@ -69,7 +69,7 @@ cd myproject && npx local-mcp-bridge-server --home .gemini --instructions GEMINI
 The first start makes a config file with a random token and prints what the extension needs:
 
 ```
-local-mcp-bridge-server 0.15.0
+local-mcp-bridge-server 0.15.1
   URL:    http://127.0.0.1:7341/mcp
   Token:  3q2-...
   Config: /home/you/.config/local-mcp-bridge-server/config.json (new)
