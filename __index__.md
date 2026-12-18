@@ -19,6 +19,6 @@ gemini-mcp-bridge에서 AI가 지킬 것과 목록. 사람이 읽는 설명: `RE
 - `static/`: 확장의 manifest, 아이콘, 옵션 페이지, 번역.
 - `scripts/`: 빌드, zip, 아이콘 만들기.
 - `e2e/`: 브라우저 시험과 모델별 측정.
-- `store/`: Chrome 웹 스토어에 올릴 때 쓸 글·스크린샷·타일 (아직 올리지 않음).
+- `store/`: Chrome 웹 스토어에 올릴 때 쓸 글·스크린샷·타일.
 - `README.md`, `PRIVACY.md`, `LICENSE`.
 - `package.json`, `package-lock.json`, `tsconfig.json`, `eslint.config.mjs`: 빌드·검사 설정.
