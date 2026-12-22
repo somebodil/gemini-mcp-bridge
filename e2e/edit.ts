@@ -1,13 +1,16 @@
 // How often Gemini changes a file with a right edit_file: sends the instructions with a change to ask for to the real
 // gemini.google.com (signed out), gives a read_file of the file back with line numbers when it asks for one, and
-// counts the edit_file calls whose old_string is in the file once (without the numbers) and that make the change asked
-// for. Run it after changing the wording of the line-number or edit_file notes:
-//   MODELS="4 Neon,4 Carbon" RUNS=3 node e2e/edit.ts
-// The model names are those of the picker (signed out, 2026-11).
-import { chromium, type Page } from "playwright";
-import { buildInstructions, formatResults, parseCalls, type ToolInfo } from "../src/shared/protocol.ts";
+// counts the replies whose edit_file calls each have an old_string that is in the file once (without the numbers) and
+// that together make the change asked for. Two changes: a short one, and a whole section of a document (CASES=long),
+// where the length of the longest old_string shows whether Gemini goes in parts. Run it after changing the wording of
+// the line-number or edit_file notes:
+//   MODELS="Neon,Carbon" RUNS=3 CASES=short,long node e2e/edit.ts
+// The model names are those of the picker (signed out, 2026-12).
+import type { Page } from "playwright";
+import { buildInstructions, formatResults, RESULT_CHARS, type ToolInfo } from "../src/shared/protocol.ts";
+import { ask, close, newChat, NOTES } from "./real-chat.ts";
 
-const models = (process.env.MODELS ?? "4 Neon").split(",");
+const models = (process.env.MODELS ?? "Neon").split(",");
 const runs = Number(process.env.RUNS ?? 2);
 const obj = (properties: Record<string, object>, required: string[]) => ({ type: "object", properties, required });
 const TOOLS: ToolInfo[] = [
@@ -20,76 +23,112 @@ const TOOLS: ToolInfo[] = [
   },
   { name: "list_directory", description: "List the files and folders in a folder.", inputSchema: obj({ path: { type: "string" } }, ["path"]) },
 ];
-const notes = [
-  "Computer: macOS 27.2 (arm64).",
-  "Home folder: /Users/me.",
-  'Working folder: /Users/me/proj. Relative paths in the tools start there; ~ is the home folder. When the user says "the workspace" (in any language), they mean this folder.',
-  "read_file shows each line as its number, a tab, then the line as it is: the number and the tab are not part of the file.",
-  "To change part of a file that exists, use edit_file: old_string is the text to replace, as the file has it (line breaks and indentation too, without read_file's numbers), and must appear once in the file; take in more lines around it until it does. Do not write the whole file again to change part of it.",
-  "run_command uses /bin/bash.",
-];
-const FILE = 'const express = require("express");\nconst app = express();\n\napp.get("/", (req, res) => res.send("hi"));\n\napp.listen(3000, () => {\n  console.log("listening on 3000");\n});\n';
-const numbered = FILE.slice(0, -1).split("\n").map((l, i) => `${i + 1}\t${l}`).join("\n");
-const question = "In server.js in the workspace, change the port from 3000 to 8080, the log line too.";
+interface Case {
+  file: string;
+  question: string;
+  /** Whether the file, changed, is as asked. */
+  right: (after: string) => boolean;
+}
+const LONG = `# Plan
 
-async function ask(p: Page, text: string, n: number): Promise<string> {
-  const ed = p.locator("rich-textarea .ql-editor");
-  await ed.click();
-  await p.evaluate((t) => document.execCommand("insertText", false, t), text);
-  await p.waitForTimeout(400);
-  await p.locator(".send-button button").click();
-  await p.waitForFunction(
-    (k) => {
-      const r = document.querySelectorAll("model-response");
-      return r.length >= k && !document.querySelector(".send-button.stop") && (r[k - 1] as HTMLElement).innerText.length > 20;
-    },
-    n,
-    { timeout: 150000, polling: 1000 },
-  );
-  await p.waitForTimeout(1500);
-  return p.locator("model-response").nth(n - 1).innerText();
+## Goals
+
+- Keep the notes of a small team in one place.
+- Answer a search in under a second.
+
+## Storage
+
+The notes are kept in **Postgres 16**, on one server (\`db-1\`), with a copy on \`db-2\`.
+
+- **Tables:** Postgres holds three tables: \`notes\`, \`tags\` and \`people\`.
+    - \`notes\` has 41,200 rows (median 1.8 KB, largest 212 KB).
+    - \`tags\` has 3,150 rows, joined by \`note_id\`.
+- **Search:** a Postgres index over the title and the text; 95% of the searches end in 140 ms.
+
+### Backups
+
+- Each night at 02:30, Postgres is dumped to \`/backup/notes\` (about 310 MB).
+    - Kept for 30 days, then one of each month.
+- A dump was last restored on 2026-08-14: 6 minutes, no row lost.
+
+| Step | Tool | Time |
+| ---- | ---- | ---- |
+| Dump | Postgres dump | 4 min |
+| Copy to \`db-2\` | Postgres replication | 1 min |
+
+### Open questions
+
+- Is one Postgres server enough for 200 people?
+- Who gets the alert when the Postgres dump fails?
+
+## People
+
+- Two developers, one designer.
+`;
+const CASES: Record<string, Case> = {
+  short: {
+    file: 'const express = require("express");\nconst app = express();\n\napp.get("/", (req, res) => res.send("hi"));\n\napp.listen(3000, () => {\n  console.log("listening on 3000");\n});\n',
+    question: "In server.js in the workspace, change the port from 3000 to 8080, the log line too.",
+    right: (after) => after.includes("app.listen(8080") && after.includes("listening on 8080") && !after.includes("3000"),
+  },
+  long: {
+    file: LONG,
+    question: "In plan.md in the workspace, rewrite the whole section Storage, with its parts Backups and Open questions: we use SQLite now, not Postgres, and each sentence should be shorter. Keep the headings and every number. Leave the other sections as they are.",
+    right: (after) =>
+      !after.includes("Postgres") && after.includes("SQLite") && after.startsWith(LONG.slice(0, LONG.indexOf("## Storage"))) && after.endsWith(LONG.slice(LONG.indexOf("## People"))) && ["## Storage", "### Backups", "### Open questions", "41,200", "3,150", "212 KB", "310 MB"].every((x) => after.includes(x)),
+  },
+};
+const cases = (process.env.CASES ?? "short,long").split(",");
+const numbered = (file: string) => file.slice(0, -1).split("\n").map((l, i) => `${i + 1}\t${l}`).join("\n");
+
+/** The edit_file calls of a new chat asked `question`: in the first reply, or after the file it asked to read. */
+async function editsOf(p: Page, file: string, question: string): Promise<{ old: string; put: string }[]> {
+  const first = await ask(p, `${buildInstructions(TOOLS, NOTES)}\n\n${question}`);
+  if (!first.calls.length) throw new Error(`no call first: ${first.reply.slice(0, 160)}`);
+  const isEdit = (c: { tool: string }) => c.tool === "edit_file";
+  let edits = first.calls.filter(isEdit);
+  if (!edits.length) {
+    const outcomes = first.calls.map(({ tool }) => (tool === "read_file" ? { tool, ok: true, text: numbered(file) } : { tool, ok: false, text: "not in this test" }));
+    const second = await ask(p, formatResults(outcomes, RESULT_CHARS), 2);
+    edits = second.calls.filter(isEdit);
+    const tools = (r: { calls: { tool: string }[] }) => r.calls.map((c) => c.tool).join(",") || "none";
+    if (!edits.length) throw new Error(`no edit_file second (${tools(first)} then ${tools(second)}): ${second.reply.slice(0, 200)}`);
+  }
+  const str = (v: unknown) => (typeof v === "string" ? v : "");
+  return edits.map((e) => ({ old: str(e.arguments.old_string), put: str(e.arguments.new_string) }));
 }
 
-const b = await chromium.launch({ channel: "chromium" });
-for (const model of models) {
-  let ok = 0;
-  for (let i = 0; i < runs; i++) {
-    const p = await b.newPage({ locale: "en-US" });
-    let verdict = "";
-    try {
-      await p.goto("https://gemini.google.com/app");
-      await p.locator("rich-textarea .ql-editor").waitFor({ timeout: 30000 });
-      if (model !== "Auto") {
-        await p.getByRole("button", { name: /mode picker/i }).click();
-        await p.getByText(model, { exact: true }).click();
-      }
-      await p.waitForTimeout(500);
-      const r1 = await ask(p, `${buildInstructions(TOOLS, notes)}\n\n${question}`, 1);
-      const c1 = parseCalls([r1], r1).calls;
-      if (!c1.length) throw new Error(`no call first: ${r1.replace(/\s+/g, " ").slice(0, 160)}`);
-      let edit = c1.find((c) => c.tool === "edit_file");
-      if (!edit) {
-        const outcomes = c1.map((c) => ({ tool: c.tool, ok: c.tool === "read_file", text: c.tool === "read_file" ? numbered : "not in this test" }));
-        const r2 = await ask(p, formatResults(outcomes, 20000), 2);
-        const c2 = parseCalls([r2], r2).calls;
-        edit = c2.find((c) => c.tool === "edit_file");
-        if (!edit) throw new Error(`no edit_file second (${c1.map((c) => c.tool).join(",")} then ${c2.map((c) => c.tool).join(",") || "none"}): ${r2.replace(/\s+/g, " ").slice(0, 200)}`);
-      }
-      const str = (v: unknown) => (typeof v === "string" ? v : "");
-      const old = str(edit.arguments.old_string);
-      const put = str(edit.arguments.new_string);
-      const times = old ? FILE.split(old).length - 1 : 0;
-      const after = times === 1 ? FILE.replace(old, put) : "";
-      const right = after.includes("app.listen(8080") && after.includes("listening on 8080") && !after.includes("3000");
-      const numbersIn = /^\s*\d+\t/m.test(old);
-      verdict = `${times === 1 && right ? "OK  " : "BAD "} once=${times} right=${right} numbers=${numbersIn} old=${JSON.stringify(old).slice(0, 90)}`;
-      if (times === 1 && right) ok++;
-    } catch (e) {
-      verdict = `ERR  ${String(e).slice(0, 260)}`;
+async function run(model: string, { file, question, right }: Case): Promise<{ good: boolean; verdict: string }> {
+  const p = await newChat(model);
+  try {
+    const edits = await editsOf(p, file, question);
+    // one after the other, as the extension runs them
+    let after = file;
+    let once = 0;
+    for (const { old, put } of edits) {
+      const parts = old ? after.split(old) : [];
+      if (parts.length !== 2) continue;
+      once++;
+      after = parts.join(put);
     }
-    console.log(`${model} | ${verdict}`);
+    const good = once === edits.length && right(after);
+    const longest = Math.max(...edits.map(({ old }) => old.split("\n").length));
+    const numbers = edits.some(({ old }) => /^\s*\d+\t/m.test(old));
+    return { good, verdict: `calls=${edits.length} once=${once} right=${right(after)} longest=${longest} lines numbers=${numbers} old=${JSON.stringify(edits[0].old).slice(0, 90)}` };
+  } finally {
     await p.close();
   }
-  console.log(`== ${model}: ${ok}/${runs}`);
 }
-await b.close();
+
+for (const model of models) {
+  for (const name of cases) {
+    let ok = 0;
+    for (let i = 0; i < runs; i++) {
+      const { good, verdict } = await run(model, CASES[name]).catch((e: unknown) => ({ good: false, verdict: `ERR ${String(e).slice(0, 260)}` }));
+      if (good) ok++;
+      console.log(`${model} ${name} | ${good ? "OK " : "BAD"} ${verdict}`);
+    }
+    console.log(`== ${model} ${name}: ${ok}/${runs}`);
+  }
+}
+await close();
