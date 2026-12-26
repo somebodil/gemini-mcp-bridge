@@ -39,7 +39,7 @@ const BUSY_START_MS = 5000;
 /** A click after which the input box still holds the test message this long did not send it. */
 const SEND_CONFIRM_MS = 10_000;
 
-export type Step = "input" | "send" | "busy" | "mine" | "reply" | "code" | "end";
+type Step = "input" | "send" | "busy" | "mine" | "reply" | "code" | "end";
 const STEPS: readonly Step[] = ["input", "send", "busy", "mine", "reply", "code", "end"];
 export type Found = "ok" | "unsure" | "missing";
 
@@ -97,7 +97,6 @@ interface Busy {
   ended: boolean;
 }
 
-
 /** Buttons near `from`: in its parent, its grandparent and so on, nearest first. */
 function buttonsNear(from: Element, max = 60): Element[] {
   const out = new Set<Element>();
@@ -139,7 +138,6 @@ function chain(el: Element): Element[] {
   for (let cur: Element | null = el; cur; cur = parentOf(cur)) out.push(cur);
   return out;
 }
-
 
 function sameLooks(a: Sample, b: Sample): boolean {
   if (a.looks.size !== b.looks.size) return false;

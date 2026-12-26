@@ -189,13 +189,17 @@ export class McpClient {
   private async request(method: string, params: unknown, timeoutMs: number, signal?: AbortSignal): Promise<unknown> {
     if (signal?.aborted) throw new McpError("network", "Cancelled.");
     const id = this.nextId++;
-    // when the caller cancels, tell the server, so that it stops the work (a server without sessions stops
-    // anyway when the connection closes, which a timeout does too)
-    const onAbort = () =>
-      void this.notify("notifications/cancelled", { requestId: id, reason: "The user's page went away or the call timed out." }).catch(failed(`Could not tell ${this.url} to stop ${method}.`));
+    // when the caller cancels a call, or it times out, tell the server, so that it stops the work: only a server
+    // without sessions stops by itself when the connection closes
+    const tellToStop = (reason: string) =>
+      void this.notify("notifications/cancelled", { requestId: id, reason }).catch(failed(`Could not tell ${this.url} to stop ${method}.`));
+    const onAbort = () => tellToStop("The user's page went away.");
     signal?.addEventListener("abort", onAbort, { once: true });
     try {
       return await this.requestOnce(id, method, params, timeoutMs, signal);
+    } catch (e) {
+      if (method === "tools/call" && e instanceof McpError && e.kind === "timeout") tellToStop("The call timed out.");
+      throw e;
     } finally {
       signal?.removeEventListener("abort", onAbort);
     }

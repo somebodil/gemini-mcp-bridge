@@ -9,7 +9,7 @@ import { DEFAULT_SETTINGS } from "../src/shared/config.ts";
 import { startTestServer, TOOLS, type TestServer } from "./test-server.ts";
 
 /** The test build (npm run e2e makes it): it may go into a tab without a click on the toolbar. */
-export const EXTENSION = resolve(import.meta.dirname, "..", "dist", "extension-test");
+const EXTENSION = resolve(import.meta.dirname, "..", "dist", "extension-test");
 export const TOKEN = "e2e-token-0123456789abcdef";
 
 /** Settings where these tools run without asking (the others of the test server are asked about: setSettings). */

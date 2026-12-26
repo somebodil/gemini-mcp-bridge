@@ -69,14 +69,18 @@ cd myproject && npx local-mcp-bridge-server --home .gemini --instructions GEMINI
 The first start makes a config file with a random token and prints what the extension needs:
 
 ```
-local-mcp-bridge-server 0.15.1
+local-mcp-bridge-server <version>
   URL:    http://127.0.0.1:7341/mcp
   Token:  3q2-...
   Config: /home/you/.config/local-mcp-bridge-server/config.json (new)
+  Perf:   /home/you/.config/local-mcp-bridge-server/perf.log (when the extension's performance log is on)
   Folder: /home/you/myproject (the working folder: commands start here, and relative paths)
   Files:  their names go to the AI at the start of each conversation (--no-file-list: not)
   Tools:  run_command, read_file, edit_file, list_directory
   Home:   /home/you/.gemini (the AI's own folder: --home; its instruction file: GEMINI.md)
+  Told:   /home/you/.gemini/GEMINI.md (the AI's instruction files go to it, with what they import)
+  Skills: 3 in /home/you/.gemini/skills, 0 in /home/you/myproject/.gemini/skills (their names and descriptions go to the AI)
+  Hooks:  none (--hooks <file or folder>: hooks the AI is told to keep)
 ```
 
 Leave this window open while you use Gemini: the server runs as long as the window does, and every call shows up there.

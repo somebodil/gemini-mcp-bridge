@@ -165,8 +165,7 @@ function renderTools(): void {
   box.replaceChildren(h("table", {}, h("tbody", {}, ...rows)));
 }
 
-/** The learned pages: each site with when it was learned, what of it was found, and Delete. */
-/** The sites learned: `given` as a change brought them, else as stored. */
+/** The learned pages, `given` as a change brought them, else as stored: each site with when it was learned, what of it was found, and Delete. */
 async function renderLayouts(given?: Record<string, Layout>): Promise<void> {
   const box = document.getElementById("layouts");
   if (!box) return;

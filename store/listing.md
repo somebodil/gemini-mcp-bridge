@@ -26,7 +26,7 @@ HOW IT WORKS
 • Click the extension's icon in the tab where you chat: it works in that tab only, until you click again.
 • The first message of a conversation carries instructions and the list of your tools; on the page they fold into a small chip.
 • Gemini answers with a tool call. A card under it shows the tool and its arguments.
-• Press Run, and the call goes to the MCP server on your computer. The result is sent back to Gemini, which continues.
+• The call goes to the MCP server on your computer, and the result is sent back to Gemini, which continues.
 • A line by the extension's button says where each message is: being written, waiting for your Run, running, sending the results, done.
 • The instructions tell Gemini its own folder on your computer (~/.gemini), its instruction files and the names and descriptions of its skills, and the project's in the server's working folder. A chat page other than gemini.google.com is learned from one test message you send there, and a part it got wrong you can pick yourself.
 
@@ -56,7 +56,7 @@ Gemini MCP Bridge는 웹의 Gemini(gemini.google.com, Gemini Enterprise, 다른 
 • 채팅하는 탭에서 확장 아이콘을 누르세요. 다시 누를 때까지 그 탭에서만 동작합니다.
 • 대화의 첫 메시지에 지침과 도구 목록이 함께 가고, 페이지에서는 작은 칩으로 접힙니다.
 • Gemini가 도구 호출로 답하면, 그 아래 카드에 도구와 인자가 보입니다.
-• 실행을 누르면 호출이 내 컴퓨터의 MCP 서버로 가고, 결과가 Gemini에게 돌아가 대화가 이어집니다.
+• 호출이 내 컴퓨터의 MCP 서버로 가고, 결과가 Gemini에게 돌아가 대화가 이어집니다.
 • 확장 버튼 옆의 한 줄이 메시지마다 어디쯤인지 알려 줍니다: 답을 쓰는 중, 실행을 기다리는 중, 실행 중, 결과를 보내는 중, 끝.
 • 지침이 Gemini에게 내 컴퓨터의 자기 폴더(~/.gemini)와 그 지침 파일, 스킬마다의 이름과 설명, 그리고 서버 작업 폴더에 있는 프로젝트의 것을 알려 줍니다. gemini.google.com이 아닌 채팅 페이지는 내가 보내는 시험 메시지 하나로 학습하고, 잘못 배운 부분은 직접 골라 줄 수 있습니다.
 

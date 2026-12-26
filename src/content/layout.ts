@@ -178,7 +178,6 @@ export function resolve(loc: Locator | undefined): Element | null {
   }
 }
 
-
 // ---------------------------------------------------------------------------------------------------------
 // Patterns
 

@@ -106,7 +106,7 @@ describe("failures", () => {
 
 /** A raw HTTP server answering each JSON-RPC message with `answer(message)`; it records what it was sent. */
 async function rawServer(answer: (m: { id?: number; method?: string; params?: Record<string, unknown> }, res: import("node:http").ServerResponse) => void) {
-  const got: { method?: string; id?: number; result?: unknown; httpMethod: string }[] = [];
+  const got: { method?: string; id?: number; params?: Record<string, unknown>; result?: unknown; httpMethod: string }[] = [];
   const server = createServer((req, res) => {
     void (async () => {
       const chunks: Buffer[] = [];
@@ -221,6 +221,20 @@ describe("protocol details", () => {
         return true;
       });
       await assert.rejects(c.callTool("late", {}, 5000), (e: unknown) => e instanceof McpError && e.kind === "lost" && / while its answer came in \(/.test(e.message));
+    } finally {
+      s.close();
+    }
+  });
+
+  it("tells the server when a call times out: one with sessions would go on with the work", async () => {
+    const s = await rawServer(() => undefined);
+    try {
+      const c = new McpClient({ url: s.url });
+      await assert.rejects(c.callTool("slow", {}, 300), (e: unknown) => e instanceof McpError && e.kind === "timeout");
+      await new Promise((r) => setTimeout(r, 200));
+      const call = s.got.find((g) => g.method === "tools/call");
+      const told = s.got.find((g) => g.method === "notifications/cancelled");
+      assert.equal(told?.params?.requestId, call?.id);
     } finally {
       s.close();
     }

@@ -16,7 +16,7 @@ export interface ServerConfig {
 }
 
 /** What a chat page needs of the settings. */
-export interface Behavior {
+interface Behavior {
   /** Send the results to Gemini by itself; off: the results wait in the input box for the user to send. */
   autoSend: boolean;
   /** Characters of tool output per results message. */

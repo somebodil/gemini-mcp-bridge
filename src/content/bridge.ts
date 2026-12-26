@@ -507,7 +507,7 @@ export function startBridge(page: Page): () => void {
     }
   }
 
-  /** A tool that only reads (its server says so) and runs without asking on this site. */
+  /** A tool that only reads (its server says so) and runs without asking. */
   function sideBySide(name: string): boolean {
     const tool = state?.tools.find((x) => x.name === name);
     return tool?.policy === "auto" && tool.annotations?.readOnlyHint === true;

@@ -215,7 +215,7 @@ class PerfMonitor {
 // ---------------------------------------------------------------------------------------------------------
 // The lines (pure, for the tests)
 
-export const ms = (n: number) => String(Math.round(n));
+const ms = (n: number) => String(Math.round(n));
 
 function clock(): string {
   return new Date().toTimeString().slice(0, 8);
@@ -281,7 +281,7 @@ export function groupInteractions(entries: readonly EventEntry[]): Interaction[]
 }
 
 /** "button.send.primary": the tag and two classes; no text. */
-export function describe(node: Node | null): string {
+function describe(node: Node | null): string {
   if (!node || typeof Element === "undefined" || !(node instanceof Element)) return "?";
   const classes = [...node.classList]
     .slice(0, 2)

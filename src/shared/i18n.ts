@@ -3,7 +3,6 @@
 import type { ServerState } from "./config.ts";
 import type { Role } from "./layouts.ts";
 
-
 const en = {
   tools: "{n} tools",
   statusOff: "Off",
@@ -233,7 +232,7 @@ const ko: Record<Key, string> = {
   chipInstructions: "MCP Bridge 지침 · 도구 {n}개",
   chipUpdate: "MCP Bridge 도구 목록 갱신",
   chipResults: "도구 결과: {s}",
-  siteNotLearned: "이 사이트는 아직 학습하지 않았습니다. 확장이 추측으로 동작하고, 여기서 답하는 AI가 무엇인지 모릅니다.",
+  siteNotLearned: "이 사이트는 아직 학습하지 않았습니다. 어디에 무엇이 있는지 확장이 추측합니다.",
   siteLearned: "이 사이트는 학습했습니다 ({date}).",
   learnStart: "학습 시작",
   learnAgain: "다시 학습",

@@ -443,7 +443,7 @@ const MAX_LINES = 8000;
 const cut = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}…` : s);
 
 /** One line about an element: tag, id, classes, the naming attributes, how much text of its own. */
-export function describe(el: Element): string {
+function describe(el: Element): string {
   let s = el.localName;
   if (el.id) s += `#${cut(el.id, 40)}`;
   const classes = [...el.classList].slice(0, 6).map((c) => `.${cut(c, 32)}`);
