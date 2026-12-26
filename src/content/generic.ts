@@ -331,6 +331,22 @@ function codeBlocks(root?: Element): Block[] {
   return [...out, ...extra].sort((a, b) => composedOrder(a.el, b.el));
 }
 
+/**
+ * `blocks` without the hidden copies of a call: a page may keep one beside the block it shows, and Gemini, which shows
+ * JSON as a tree, has two copies of its text and shows neither. A call of which no block is shown counts once.
+ */
+function withoutCopies(blocks: Block[]): Block[] {
+  const isCopy = (b: Block) => looksLikeCall(b.text) && hidden(b.el);
+  const have = new Set(blocks.filter((b) => !isCopy(b)).map((b) => squash(b.text)));
+  return blocks.filter((b) => {
+    if (!isCopy(b)) return true;
+    const key = squash(b.text);
+    if (have.has(key)) return false;
+    have.add(key);
+    return true;
+  });
+}
+
 interface Expect {
   /** Call blocks on the page by text, and how many of each. */
   before: Map<string, number>;
@@ -742,7 +758,7 @@ export class GenericPage implements Page {
   private blocksIn(reply: Element): Block[] {
     const kind = this.layout?.code;
     if (!kind) return codeBlocks(reply);
-    return findAll(kind, reply).map((el) => ({ el: el as HTMLElement, text: blockText(el) }));
+    return withoutCopies(findAll(kind, reply).map((el) => ({ el: el as HTMLElement, text: blockText(el) })));
   }
 
   /** What is on the page now: none of it is the answer. */

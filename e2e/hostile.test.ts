@@ -38,6 +38,7 @@ beforeEach(async () => {
 interface Opts {
   lineNumbers?: boolean;
   srCopy?: boolean;
+  jsonTree?: boolean;
   virtual?: number;
   pauseMs?: number;
   rawThenRender?: boolean;
@@ -164,6 +165,18 @@ describe("hostile chat pages, learned", () => {
   it("code blocks with line numbers and a Copy button inside, and a hidden copy of each reply", async () => {
     await h.setSettings(auto("list_directory"));
     const c = await open({ lineNumbers: true, srCopy: true }, replies());
+    try {
+      await learn(c.page, "click");
+      await closeResults(c.page);
+      await roundTrip(c, "click");
+    } finally {
+      await c.page.close();
+    }
+  });
+
+  it("JSON shown as a tree, with its text twice in hidden blocks: the call runs once", async () => {
+    await h.setSettings(auto("list_directory"));
+    const c = await open({ jsonTree: true }, replies());
     try {
       await learn(c.page, "click");
       await closeResults(c.page);
