@@ -200,7 +200,8 @@ export function isMonospace(el: Element): boolean {
   return MONO.test(getComputedStyle(el).fontFamily);
 }
 
-const SKIP_TEXT = new Set(["script", "style", "noscript", "template"]);
+/** Elements whose text is not shown. */
+export const NO_TEXT = new Set(["script", "style", "noscript", "template"]);
 const BLOCK = new Set(["div", "p", "li", "tr", "pre", "section", "article", "table", "ul", "ol", "h1", "h2", "h3", "h4", "h5", "h6"]);
 
 /** A line number drawn in a code block: digits only, and marked as not part of the code. */
@@ -223,7 +224,7 @@ export function codeText(el: Element): string {
       return;
     }
     if (!(n instanceof Element)) return;
-    if (isOurs(n) || SKIP_TEXT.has(n.localName)) return;
+    if (isOurs(n) || NO_TEXT.has(n.localName)) return;
     if (!top && (isButtonish(n) || n.getAttribute("aria-hidden") === "true" || lineNumber(n))) return;
     if (n.localName === "br") {
       out += "\n";

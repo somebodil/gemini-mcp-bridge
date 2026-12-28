@@ -3,7 +3,10 @@
 import { chromium, type Page } from "playwright";
 import { parseCalls, type ParsedCall } from "../src/shared/protocol.ts";
 
-/** What local-mcp-bridge-server says of the computer and its tools (systemNote in its builtin.ts): kept the same as there. */
+/**
+ * What local-mcp-bridge-server says of the computer and its tools (systemNote in its builtin.ts): of the folders and
+ * the file tools kept the same as there, of the shell only which one it is.
+ */
 export const NOTES = [
   "Computer: macOS 27.2 (arm64).",
   "Home folder: /Users/me.",

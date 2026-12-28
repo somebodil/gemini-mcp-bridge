@@ -1,11 +1,11 @@
 // What the extension draws on the chat page: a card under each tool call, a status button in the corner, and
-// (on gemini.google.com) chips that stand in for the instruction and result messages. Cards and the button live in shadow roots so
-// that Gemini's styles do not reach them; nothing is built from HTML strings.
+// (on gemini.google.com) chips that stand in for the instruction and result messages. Cards and the button live in
+// shadow roots so that Gemini's styles do not reach them; nothing is built from HTML strings.
 
 import type { BridgeState } from "../shared/config.ts";
 import { h, onTrustedClick, SHADOW_MODE } from "../shared/dom.ts";
 import { roleName, statusView, t } from "../shared/i18n.ts";
-import { argumentsText, parseBlock, type ParsedCall, type ParseProblem } from "../shared/protocol.ts";
+import { argumentsText, controlsShown, parseBlock, type ParsedCall, type ParseProblem } from "../shared/protocol.ts";
 import { ROLES, type Role } from "./layout.ts";
 import type { Found, LearnView } from "./learn.ts";
 import { ROLE_COLOR } from "./overlay.ts";
@@ -34,18 +34,8 @@ function editShown(args: unknown): string | undefined {
   if (typeof args !== "object" || args === null || Array.isArray(args)) return undefined;
   const { old_string: before, new_string: after, ...rest } = args as Record<string, unknown>;
   if (typeof before !== "string" || typeof after !== "string") return undefined;
-  const lines = (text: string, sign: string) => text.split("\n").map((l) => `${sign} ${controls(l)}`);
+  const lines = (text: string, sign: string) => text.split("\n").map((l) => `${sign} ${controlsShown(l)}`);
   return [...(Object.keys(rest).length ? [argumentsText(rest)] : []), ...lines(before, "-"), ...lines(after, "+")].join("\n");
-}
-
-/** Control characters as \u{...}, as argumentsText shows them. */
-function controls(s: string): string {
-  let out = "";
-  for (const c of s) {
-    const code = c.charCodeAt(0);
-    out += (code < 0x20 && c !== "\t") || code === 0x7f ? `\\u{${code.toString(16).toUpperCase()}}` : c;
-  }
-  return out;
 }
 
 /** Dark when the page's background is dark: Gemini follows its own theme setting, not only the system's. */

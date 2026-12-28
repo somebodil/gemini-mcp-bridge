@@ -660,7 +660,7 @@ export function startBridge(page: Page): () => void {
         if (stuckSaid !== f) {
           stuckSaid = f;
           const what = f.wroteAt > 0 ? `${STUCK_AFTER_WRITING_MS / 1000} s after the page stopped writing` : `${STUCK_MS / 1000} s after sending`;
-          problem(`No finished reply seen ${what} (${p ? `reply seen: ${p.replySeen}, calls: ${p.calls}, found by: ${p.how}` : "the page no longer waits"}). The status menu has "Copy page structure" for a report.`);
+          problem(`No finished reply seen ${what} (found by: ${p.how}). The status menu has "Copy page structure" for a report.`);
         }
         const actions: FlowView["actions"] = [];
         if (page.kind === "generic") actions.push({ label: layout ? t("learnAgain") : t("learnStart"), run: () => startLearning() });

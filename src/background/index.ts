@@ -32,6 +32,8 @@ const LIST_MAX_AGE_MS = 30_000;
 /** A call names a tool that is not in the lists: they are fetched again only when one is older than this (a page
  * that names made-up tools over and over must not make every server list its tools each time). */
 const RELIST_MIN_AGE_MS = 5_000;
+/** How the local server is started, for what the AI is to tell the user. */
+const START_SERVER = "npx local-mcp-bridge-server --home .gemini --instructions GEMINI.md";
 
 const identity = (c: ServerConfig) => JSON.stringify([c.url, c.token]);
 
@@ -104,11 +106,11 @@ const refusedToken = (e: unknown) => e instanceof McpError && e.kind === "http" 
 function advice(e: unknown): string {
   if (!(e instanceof McpError)) return "";
   if (refusedToken(e)) return " The call did not run. You cannot fix this: tell the user what the error says, and call again when they say it is fixed.";
-  if (e.kind === "network") return " The call did not run. You cannot fix this: tell the user that the local MCP server does not answer (it is started with: npx local-mcp-bridge-server --home .gemini --instructions GEMINI.md), and call again when they say it runs.";
+  if (e.kind === "network") return ` The call did not run. You cannot fix this: tell the user that the local MCP server does not answer (it is started with: ${START_SERVER}), and call again when they say it runs.`;
   if (e.kind === "lost")
     return (
       " The server got the call, so it may have run, in part or in whole: check what it did (the files, the state it changes) before you call it again, and do not run it again blindly. " +
-      "If the next call cannot reach the server either, tell the user that the local MCP server stopped (it is started with: npx local-mcp-bridge-server --home .gemini --instructions GEMINI.md)."
+      `If the next call cannot reach the server either, tell the user that the local MCP server stopped (it is started with: ${START_SERVER}).`
     );
   if (e.kind === "timeout")
     return " The tool was told to stop. If the work takes this long, do it in smaller steps, or start it in the background and look at its output with another call; the user can also raise the call timeout in the extension's options.";
@@ -185,7 +187,7 @@ async function callTool(name: string, args: Record<string, unknown>, approved: b
   if (policy === "off") return reply(false, noSuchTool(name, exposed.visible.filter((t) => t.name !== name).map((t) => t.name)));
   if (policy !== "auto" && !approved) return reply(false, "This tool needs the user's approval.", true);
   const c = conns.get(tool.serverId);
-  if (!c) return reply(false, `The MCP server that has ${name} is not connected now, so the call did not run. Tell the user (the local server is started with: npx local-mcp-bridge-server --home .gemini --instructions GEMINI.md), and call again when they say it runs.`);
+  if (!c) return reply(false, `The MCP server that has ${name} is not connected now, so the call did not run. Tell the user (the local server is started with: ${START_SERVER}), and call again when they say it runs.`);
   // the page may have gone while the lists were fetched
   if (signal.aborted) return reply(false, "Cancelled.");
   Object.assign(context, { server: c.config.url, tool: tool.original, callTimeoutSec: settings.callTimeoutSec });

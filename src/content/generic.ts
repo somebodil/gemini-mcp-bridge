@@ -66,6 +66,7 @@ const LATE_CALL_MS = 5 * 60_000;
 const LATE_LOOK_MS = 2000;
 
 const squash = (s: string) => s.replace(/\s+/g, "");
+
 /**
  * One walk through the whole page for all that is looked for in its text and its code at a tick: each of them
  * walking it by itself took most of the extension's time on a long conversation. Kept until the script that asked
@@ -196,12 +197,12 @@ function textInConversation(n: Text, column: Column | null): boolean {
   const range = document.createRange();
   range.selectNodeContents(n);
   if (!range.getClientRects().length) return false;
-  const el = n.parentElement ?? (n.parentNode instanceof ShadowRoot ? n.parentNode.host : null);
+  const el = parentOf(n);
   return !!el && mayHoldConversation(el, column);
 }
 
 /** Where text is not a message: the page's code, and its menus (a chat list names chats by their first message). */
-const NOT_MESSAGES = "script, style, noscript, template, title, nav, aside, a, [role=navigation], [role=menu], [role=listbox]";
+const NOT_MESSAGES = `${NOT_CONVERSATION}, a`;
 /** Text in a message of the conversation: not in NOT_MESSAGES (looked for up to the shadow root it is in). */
 function inMessage(n: Node): boolean {
   return !n.parentElement?.closest(NOT_MESSAGES);
@@ -316,7 +317,7 @@ function codeBlocks(root?: Element): Block[] {
   const boxes = new Set<Element>();
   for (const n of root ? textNodesWith(root, CALL_KEY) : textNodesIn(scan().trees, CALL_KEY)) {
     let box: Element | null = null;
-    for (let a = n.parentElement ?? (n.parentNode instanceof ShadowRoot ? n.parentNode.host : null); a && a !== top; a = parentOf(a)) {
+    for (let a = parentOf(n); a && a !== top; a = parentOf(a)) {
       if (isOurs(a) || a.localName === "pre" || a.localName === "code") {
         box = null;
         break;
@@ -493,7 +494,7 @@ export class GenericPage implements Page {
    * A page that still writes (the reply before, whose call ran meanwhile) is waited for first: it takes no
    * message then, and its sign of writing says nothing about this one.
    */
-  async submit(timeoutMs = SEND_TRY_MS): Promise<boolean> {
+  async submit(): Promise<boolean> {
     // the page's editor may take the new text into its own state a moment later
     await sleep(300);
     const ed = this.editor();
@@ -524,7 +525,7 @@ export class GenericPage implements Page {
     // asked before trying again (it reads the page): a page may clear its box only once its server answered,
     // and then the message on the page tells
     const out = () => went() || this.appeared();
-    while (Date.now() - start < timeoutMs) {
+    while (Date.now() - start < SEND_TRY_MS) {
       if (gen !== this.gen) return false;
       const now = Date.now();
       if ((clickedAt || enteredAt) && went()) return true;

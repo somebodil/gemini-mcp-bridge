@@ -1,8 +1,6 @@
 // Where what the extension learned about chat pages is kept: chrome.storage.local under "layouts", one layout per
 // site (its origin). The content script reads and writes its own site's (content/layout.ts); the options page
-// lists them all and deletes them.
-
-// How a layout is kept is told in content/layout.ts.
+// lists them all and deletes them. How a layout is kept is told in content/layout.ts.
 
 export type Role = "input" | "send" | "busy" | "list" | "mine" | "reply" | "code";
 export const ROLES: readonly Role[] = ["input", "send", "busy", "list", "mine", "reply", "code"];

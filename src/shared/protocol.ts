@@ -6,6 +6,7 @@
 // so that it can be tested without a browser.
 
 import { Validator, type Schema } from "@cfworker/json-schema";
+import { DEFAULT_SETTINGS } from "./config.ts";
 
 export const MARK = {
   instructions: "[MCP Bridge · tool instructions",
@@ -83,8 +84,8 @@ export interface ToolInfo {
   annotations?: { readOnlyHint?: boolean };
 }
 
-/** The characters of one results message, when the options do not say (20,000). */
-export const RESULT_CHARS = 20000;
+/** The characters of one results message, when the options do not say. */
+export const RESULT_CHARS = DEFAULT_SETTINGS.maxResultChars;
 
 /**
  * The instructions that open a conversation. `notes` are the instructions the MCP servers give about themselves,
@@ -460,21 +461,26 @@ function matchBrace(text: string, start: number): number {
 
 const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
+/** Control characters other than line breaks and tabs as \u{...}: a carriage return or a NUL written into a command is seen. */
+export function controlsShown(s: string): string {
+  let out = "";
+  for (const c of s) {
+    const code = c.charCodeAt(0);
+    out += (code < 0x20 && c !== "\n" && c !== "\t") || code === 0x7f ? `\\u{${code.toString(16).toUpperCase()}}` : c;
+  }
+  return out;
+}
+
 /**
  * The arguments as the tool gets them, for the card: a string as it is (a command can be copied into a terminal
- * and runs the same), other values as JSON. Control characters other than line breaks and tabs are shown as
- * \u{...}, so a carriage return or a NUL written into a command is seen.
+ * and runs the same) but for its control characters, other values as JSON.
  */
 export function argumentsText(args: unknown): string {
   if (!isRecord(args)) return JSON.stringify(args, null, 2) ?? "";
   return Object.entries(args)
     .map(([k, v]) => {
       if (typeof v !== "string") return `${k}: ${JSON.stringify(v, null, 2) ?? String(v)}`;
-      let s = "";
-      for (const c of v) {
-        const code = c.charCodeAt(0);
-        s += (code < 0x20 && c !== "\n" && c !== "\t") || code === 0x7f ? `\\u{${code.toString(16).toUpperCase()}}` : c;
-      }
+      const s = controlsShown(v);
       return s.includes("\n") ? `${k}:\n${s}` : `${k}: ${s}`;
     })
     .join("\n");

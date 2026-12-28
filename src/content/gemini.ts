@@ -177,7 +177,7 @@ const RECLICK_MS = 2500;
  * A click Gemini did not take (a dialog came up over the page at that moment) is made again after a while: Gemini
  * empties the box at once when it takes one.
  */
-async function submit(timeoutMs = SEND_TRY_MS): Promise<boolean> {
+async function submit(): Promise<boolean> {
   await sleep(300);
   const gen = stops;
   // Gemini still writes (the reply before, whose call ran meanwhile): it takes no message now. Waited for.
@@ -187,7 +187,7 @@ async function submit(timeoutMs = SEND_TRY_MS): Promise<boolean> {
     if (gen !== stops || stoppedAt > asked) return false;
     await sleep(200);
   }
-  const end = Date.now() + timeoutMs;
+  const end = Date.now() + SEND_TRY_MS;
   let clickedAt = 0;
   let clicks = 0;
   while (Date.now() < end) {
@@ -260,7 +260,7 @@ export class GeminiPage implements Page {
   editorText = editorText;
   insertAtStart = insertAtStart;
   replaceText = replaceText;
-  submit = () => submit();
+  submit = submit;
 
   isSendKey(e: KeyboardEvent): boolean {
     return isInEditor(e.target) && editorText() !== "";
@@ -338,7 +338,9 @@ export class GeminiPage implements Page {
     }
     const list = responses();
     const awaited = this.awaitedReply(list, qs);
-    this.decorate(list, qs, awaited?.id, generating);
+    // cards under the call blocks, chips over the instruction and result messages: each done once
+    this.placeCards(list, awaited?.id, generating);
+    this.placeChips(qs);
     this.prog = this.expecting
       ? { writing: generating, replySeen: !!awaited, calls: awaited ? codeBlocks(awaited.reply).filter((b) => looksLikeCall(b.text)).length : 0, how: "known" }
       : null;
@@ -394,12 +396,6 @@ export class GeminiPage implements Page {
     }
     card.placeAfter(anchor);
     return card;
-  }
-
-  /** Cards under the call blocks, chips over the instruction and result messages: each done once. */
-  private decorate(list: HTMLElement[], qs: HTMLElement[], awaitedId: string | undefined, generating: boolean): void {
-    this.placeCards(list, awaitedId, generating);
-    this.placeChips(qs);
   }
 
   /** Cards under the call blocks of the replies; an earlier reply is done once its cards are placed. */

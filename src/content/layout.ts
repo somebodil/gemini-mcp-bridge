@@ -11,7 +11,7 @@
 
 import { LAYOUTS_KEY, loadLayouts, storeLayout, type Layout, type Locator, type Pattern } from "../shared/layouts.ts";
 import { problem, problemOnce } from "../shared/report.ts";
-import { deepElements, isOurs, isShown, nameOf, parentOf, shadowOf, treesUnder } from "./page.ts";
+import { deepElements, isOurs, isShown, nameOf, NO_TEXT, parentOf, shadowOf, treesUnder } from "./page.ts";
 
 export { ROLES, type Layout, type Locator, type Pattern, type Role } from "../shared/layouts.ts";
 
@@ -260,8 +260,6 @@ export function busyNow(busy: Layout["busy"]): boolean | undefined {
 
 // ---------------------------------------------------------------------------------------------------------
 // Text through shadow roots
-
-const NO_TEXT = new Set(["script", "style", "noscript", "template"]);
 
 /** The text of `el` as shown: shadow roots included, the extension's own elements left out. */
 export function deepText(el: Element): string {
