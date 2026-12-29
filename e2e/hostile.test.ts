@@ -451,7 +451,7 @@ describe("hostile chat pages, not learned", () => {
     }
   });
 
-  it("an old call folded away when a message goes out, and opened while its answer is awaited, does not run", async () => {
+  it("an old call folded away when a message goes out, and opened (here drawn anew) while its answer is awaited, does not run", async () => {
     await h.setSettings(auto("list_directory"));
     const c = await open({ jsonTree: true }, [...replies(), "Nothing to do. ".repeat(20)]);
     try {

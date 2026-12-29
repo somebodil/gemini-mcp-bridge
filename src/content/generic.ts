@@ -271,8 +271,6 @@ function pressEnter(ed: HTMLElement, mod = false): void {
 interface Block {
   el: HTMLElement;
   text: string;
-  /** A call the page keeps hidden and shows nothing of (one folded away): it is counted, and never handled. */
-  unseen?: boolean;
 }
 
 /** Not shown: a copy of the text kept for copying or for screen readers (a call there is not a second call). */
@@ -319,12 +317,12 @@ function blockText(el: Element, text = deepText(el)): string {
 
 /**
  * Code blocks in document order, of the whole page or under `root`: <pre>, and <code> of more than one line
- * outside one (scan() and the walk below never go into a <pre>). Of a call whose text is hidden: none where it is a
- * copy of a block that is shown, else one, however many copies the page has, `unseen` unless the page draws the call
- * otherwise (showsCall). Where no block shows a call but a call is there: the monospace boxes around it (a page that
- * draws code blocks without <pre> and <code>).
+ * outside one (scan() and the walk below never go into a <pre>). Of a call whose text is hidden: one where the page
+ * draws the call otherwise (showsCall), however many copies of it there are, else none. Where no block holds a call but
+ * a call is there: the monospace boxes around it (a page that draws code blocks without <pre> and <code>).
+ * `folded` gets the hidden calls that nothing on the page shows, one of each: a tree folded away, an old conversation.
  */
-function codeBlocks(root?: Element): Block[] {
+function codeBlocks(root?: Element, folded: Block[] = []): Block[] {
   const top = root ?? document.body ?? document.documentElement;
   const out: Block[] = [];
   let calls = false;
@@ -343,19 +341,17 @@ function codeBlocks(root?: Element): Block[] {
   };
   if (!root) for (const el of scan().code) take(el);
   else for (const el of deepElements(root, undefined, (e) => e.localName === "pre")) if (el.localName === "pre" || el.localName === "code") take(el);
-  const extra: Block[] = [];
+  const drawn: Block[] = [];
   const taken: typeof covered = [];
   for (const b of covered) {
     if (out.some((o) => looksLikeCall(o.text) && contains(b.box, o.el))) continue;
     // Gemini has two copies of a call, one beside the tree and one in a part that is hidden whole: a box in the other's
     if (taken.some((t) => squash(t.text) === squash(b.text) && (contains(t.box, b.box) || contains(b.box, t.box)))) continue;
     taken.push(b);
-    const drawn = showsCall(b.box, b.text);
-    calls ||= drawn;
-    extra.push({ el: b.el, text: b.text, unseen: !drawn });
+    (showsCall(b.box, b.text) ? drawn : folded).push(b);
   }
-  const inOrder = () => (extra.length ? [...out, ...extra].sort((a, b) => composedOrder(a.el, b.el)) : out);
-  if (calls) return inOrder();
+  const inOrder = (extra: Block[]) => (extra.length ? [...out, ...extra].sort((a, b) => composedOrder(a.el, b.el)) : out);
+  if (calls || drawn.length) return inOrder(drawn);
   const boxes = new Set<Element>();
   for (const n of root ? textNodesWith(root, CALL_KEY) : textNodesIn(scan().trees, CALL_KEY)) {
     let box: Element | null = null;
@@ -369,8 +365,7 @@ function codeBlocks(root?: Element): Block[] {
     }
     if (box) boxes.add(box);
   }
-  for (const el of boxes) extra.push({ el: el as HTMLElement, text: blockText(el) });
-  return inOrder();
+  return inOrder([...boxes].map((el) => ({ el: el as HTMLElement, text: blockText(el) })));
 }
 
 /**
@@ -395,6 +390,10 @@ const besideBlock = (el: Element): Element => (hidden(el) ? (drawnAround(el)?.pa
 interface Expect {
   /** Call blocks on the page by text, and how many of each. */
   before: Map<string, number>;
+  /** The code of the calls that was hidden: an old call folded away, and opened again meanwhile, is not the answer. */
+  covered: WeakSet<Element>;
+  /** Those of them that nothing showed: one that left the page may have been drawn anew, opened. */
+  folded: { key: string; el: Element }[];
   /** The last code block on the page: the answer's blocks come after it. */
   last: Element | null;
   /** The message as sent, without whitespace: blocks inside it are not the answer. */
@@ -811,20 +810,22 @@ export class GenericPage implements Page {
   /** The code blocks of a reply: of the learned kind, else <pre> and <code> of more than one line. */
   private blocksIn(reply: Element): Block[] {
     const kind = this.layout?.code;
-    if (!kind) return codeBlocks(reply).filter((b) => !b.unseen);
+    if (!kind) return codeBlocks(reply);
     return withoutCopies(findAll(kind, reply).map((el) => ({ el: el as HTMLElement, text: blockText(el) })));
   }
 
   /** What is on the page now: none of it is the answer. */
-  private baseline(): Pick<Expect, "before" | "last"> {
+  private baseline(): Pick<Expect, "before" | "covered" | "folded" | "last"> {
     const before = new Map<string, number>();
-    const all = codeBlocks();
+    const folded: Block[] = [];
+    const all = codeBlocks(undefined, folded);
     for (const b of all) {
       if (!looksLikeCall(b.text)) continue;
       const key = squash(b.text);
       before.set(key, (before.get(key) ?? 0) + 1);
     }
-    return { before, last: all.at(-1)?.el ?? null };
+    const covered = new WeakSet(scan().code.filter((el) => looksLikeCall(el.textContent ?? "") && hidden(el)));
+    return { before, covered, folded: folded.map((b) => ({ key: squash(b.text), el: b.el })), last: all.at(-1)?.el ?? null };
   }
 
   /** The call blocks that turned up since the message went out. */
@@ -843,7 +844,8 @@ export class GenericPage implements Page {
       const key = squash(b.text);
       const n = (seen.get(key) ?? 0) + 1;
       seen.set(key, n);
-      if (b.unseen || !after || n <= (e.before.get(key) ?? 0)) continue;
+      const old = (e.before.get(key) ?? 0) + e.folded.filter((f) => f.key === key && !f.el.isConnected).length;
+      if (e.covered.has(b.el) || !after || n <= old) continue;
       if (e.sent.includes(key)) {
         // the same text as in the message (its example): not an answer where it is in the message, before its end
         // the last place the message's end is, in the page's order (its trees are listed one after the other)
@@ -998,7 +1000,7 @@ export class GenericPage implements Page {
     if (!live.length) return;
     // the replies' blocks of the learned kind; where none are (or none is learned), the page's
     const learned = this.layout?.code ? this.turns().flatMap((x) => (x.mine ? [] : this.blocksIn(x.el))) : [];
-    const free = (learned.length ? learned : codeBlocks()).filter((b) => !b.unseen && !this.cards.has(b.el) && looksLikeCall(b.text));
+    const free = (learned.length ? learned : codeBlocks()).filter((b) => !this.cards.has(b.el) && looksLikeCall(b.text));
     for (const [el, card] of live) {
       // the same calls: the page may draw the finished block otherwise (a heading, a Copy button), not word for word
       const text = squash(card.text);
