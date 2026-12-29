@@ -46,11 +46,38 @@ function played() {
 const soon = () => new Promise((r) => setTimeout(r, 5));
 
 describe("Answerer", () => {
+  it("hands over that a message is for a new chat, and keeps its place at the server while the page is loaded anew for it", async () => {
+    const { calls, events, a } = played();
+    a.take({ type: "state", state: "ready", title: "" });
+    await soon();
+    calls[0].answer({ message: { id: "1", from: "Claude Code", text: "hi", new_chat: true } });
+    await soon();
+    assert.deepEqual(events, [{ type: "message", message: { id: "1", from: "Claude Code", text: "hi", newChat: true, opened: false } }]);
+    a.take({ type: "state", state: "opening", title: "", workingOn: "1" });
+    await soon();
+    a.close();
+    await soon();
+    assert.equal(calls.length, 2, "the server is not told that the page leaves");
+    assert.equal(calls[1].signal?.aborted, false);
+  });
+
+  it("tells the server that the page leaves when no new chat came", async () => {
+    const { calls, a } = played();
+    a.take({ type: "state", state: "opening", title: "", workingOn: "1" });
+    await soon();
+    a.take({ type: "reply", id: "1", text: "no", isError: true });
+    a.close();
+    await soon();
+    calls.find((c) => c.tool === "reply_to_message")?.answer({});
+    await soon();
+    assert.equal(calls.at(-1)?.args.leaving, true);
+  });
+
   it("waits as the page says, and hands over what comes", async () => {
     const { calls, events, a } = played();
     a.take({ type: "state", state: "ready", title: "A chat" });
     await soon();
-    assert.deepEqual(calls[0].args, { chat: "ab12-7", site: "chat.example", title: "A chat", state: "ready", wait_seconds: 20 });
+    assert.deepEqual(calls[0].args, { chat: "ab12-7", site: "chat.example", title: "A chat", state: "ready", new_chat: true, wait_seconds: 20 });
     const message = { id: "1", from: "Claude Code", text: "hi" };
     calls[0].answer({ message });
     await soon();

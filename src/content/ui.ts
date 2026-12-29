@@ -635,8 +635,16 @@ export class Pill {
     const showHelp = (role: Role | null) => {
       help.hidden = role === null;
       for (const tr of help.querySelectorAll("tbody tr")) tr.classList.toggle("this", (tr as HTMLElement).dataset.role === role);
+      const row = help.querySelector("tr.this");
+      if (!row) return;
+      // as high as the window leaves room for beside the list, and scrolled to the row
+      help.style.maxHeight = "";
+      const r = help.getBoundingClientRect();
+      const cut = Math.max(0, 8 - r.top, r.bottom - innerHeight + 8);
+      if (cut) help.style.maxHeight = `${Math.max(120, r.height - cut)}px`;
+      help.scrollTop += Math.max(0, row.getBoundingClientRect().bottom - help.getBoundingClientRect().bottom + 8);
     };
-    const marks: Record<Found, [string, string]> = { ok: ["✓", "ok"], unsure: ["?", "warn"], missing: ["✗", "err"] };
+    const marks: Record<Found, [string, string]> = { ok: ["✓", "ok"], unsure: ["?", "warn"], missing: ["✗", "err"], without: ["–", "muted"] };
     const roles = h("ul", { class: "roles" });
     for (const r of box.roles) {
       const [mark, cls] = marks[r.found];

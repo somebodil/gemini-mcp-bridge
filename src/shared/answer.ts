@@ -13,13 +13,17 @@ export const ANSWER_CAPABILITY = "web-chat-answers";
 export const ANSWER_PORT = "answer:";
 
 /** What the chat is at, as the server's wait_for_message has it. */
-export type ChatState = "ready" | "held" | "answering" | "running";
+export type ChatState = "ready" | "held" | "opening" | "answering" | "running";
 
 export interface ProgramMessage {
   id: string;
   /** The program's name. */
   from: string;
   text: string;
+  /** It is to be the first of a new chat. */
+  newChat?: boolean;
+  /** The page was loaded anew while it opened that chat (it said "opening"): it is not opened a second time. */
+  opened?: boolean;
 }
 
 export type AnswerRequest =

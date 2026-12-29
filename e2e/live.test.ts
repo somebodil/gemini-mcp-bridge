@@ -7,6 +7,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import type { Locator, Page } from "playwright";
+import { Asking } from "./asking.ts";
 import { startHarness, type Harness } from "./harness.ts";
 
 const live = process.env.GMB_LIVE === "1";
@@ -285,5 +286,45 @@ describe("real Gemini: its own folder", { skip: !live && "set GMB_LIVE=1 to run 
       console.log(`calls: ${h.calls.join(", ")}\nsent: ${JSON.stringify(await page.locator("user-query").allInnerTexts()).slice(0, 1500)}`);
     }
     assert.ok(h.calls.includes("list_directory") && h.calls.includes("read_file"), `calls: ${h.calls.join(", ")}`);
+  });
+});
+
+describe("real Gemini, asked by a program", { skip: !live && "set GMB_LIVE=1 to run against gemini.google.com" }, () => {
+  let h: Harness;
+  const asking = new Asking();
+  before(async () => {
+    h = await startHarness({ asking });
+  });
+  after(async () => {
+    await h?.close();
+  });
+
+  it("knows in the same chat what it was told before, and nothing of it in a new one", { timeout: 240_000 }, async () => {
+    const word = `heron-${randomBytes(3).toString("hex")}`;
+    const question = "Which code word did I tell you in this conversation? Answer with the word alone, or with NONE if I told you none.";
+    // no tools, so no instructions: now and then Gemini balks at them, and this is about the chat alone
+    await h.setSettings({ policies: { run_command: "off", write_file: "off", list_directory: "off", read_file: "off" } });
+    const { page } = await openGemini(h);
+    await page.locator("gmb-status .pill").click();
+    await page.locator("gmb-status input[data-switch=programs]:enabled").click();
+    await page.locator("gmb-status .pill").click();
+    try {
+      // what it says when it does not know the word is its own affair: most often NONE, now and then an excuse
+      for (const [text, newChat, knows] of [
+        [`The code word is ${word}. Answer only: OK.`, true, null],
+        [question, false, true],
+        [question, true, false],
+      ] as const) {
+        const r = await asking.ask(text, "Claude Code", newChat);
+        console.log(`${newChat ? "new chat" : "same chat"}: ${JSON.stringify(r)}`);
+        assert.equal(r.isError, false, r.text);
+        if (knows !== null) assert.equal(r.text.includes(word), knows, r.text);
+        if (newChat) assert.equal(await page.locator("user-query").count(), 1);
+      }
+      assert.equal(await page.locator("gmb-status button.programs").count(), 1, "programs may still write");
+    } finally {
+      await page.screenshot({ path: join(process.env.SHOTS ?? h.dir, "live-new-chat.png"), fullPage: false });
+      console.log(`states: ${asking.states.join(", ")}`);
+    }
   });
 });

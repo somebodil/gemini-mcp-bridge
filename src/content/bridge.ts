@@ -24,6 +24,7 @@ import { runSteps, unreadable, type Step } from "./calls.ts";
 import { layoutChange, letters, loadLayout, saveLayout, type Layout, type Role } from "./layout.ts";
 import { checkLayout, Learner, outlineItems, withPicked, type RoleResult } from "./learn.ts";
 import { Overlay } from "./overlay.ts";
+import type { NewChat } from "./new-chat.ts";
 import { Picker } from "./picker.ts";
 import { callOverPort, notRun } from "./port.ts";
 import { dbg, deepTarget, editableOf, fromOurs, inputAreaRects, pageStructure, plainEnter, short, sleep, wakeSleeps, type Finished, type Page } from "./page.ts";
@@ -74,6 +75,8 @@ export function startBridge(page: Page): () => void {
   let userStopped = false;
   /** True while a send of the user is held back to add text in front of it. */
   let holding = false;
+  /** A new chat is being opened for a program's message: that the address changes and the messages go is the extension's own doing. */
+  let opening = false;
   /** The extension's send of the user's message did not go: the next one is left to the page as it is. */
   let passNext = false;
   /** The address changed and the conversation looked the same: looked at again until `until`. */
@@ -147,12 +150,18 @@ export function startBridge(page: Page): () => void {
   const answering = new Set<string>();
   const programs = new Programs({
     servers: () => state?.servers.filter((s) => s.status !== "off" && (s.answers || answering.has(s.id))).map((s) => s.id) ?? null,
-    active: () => active() && canOpen(),
-    free: () =>
-      !learner && !picker && !holding && !run && page.progress() === null && !page.writing() && notice?.kind !== "inBox" && page.inputArea().length > 0 && page.editorText() === "" && Date.now() - userAt > USER_AT_WORK_MS,
+    // the switch is that of a conversation, and on the way to a new one it says nothing
+    active: () => (opening ? !stopped && !!state?.enabled : active() && canOpen()),
+    free: (newChat) =>
+      // results that wait for the user's next message belong to this conversation
+      !(newChat && pendingResults !== null) &&
+      !learner && !picker && !holding && !run && page.progress() === null && !page.writing() && notice?.kind !== "inBox" && page.inputArea().length > 0 && !userWrites(),
     running: () => run !== null,
     busy: () => run !== null || holding || page.progress() !== null || page.writing() || pendingResults !== null || notice?.kind === "inBox",
-    send: (text) => sendForProgram(text),
+    newChat: (opened, wanted) => openNewChat(opened, wanted),
+    empty: () => page.empty(),
+    send: (text, first) => sendForProgram(text, first),
+    showNewChat: page.kind === "generic" ? () => startPicking("newChat") : undefined,
     most: () => state?.behavior.maxProgramMessages ?? DEFAULT_SETTINGS.maxProgramMessages,
     render: () => render(),
     pulse: () => {
@@ -160,6 +169,11 @@ export function startBridge(page: Page): () => void {
       if (Date.now() - tickedAt >= TICK_MS) tick();
     },
   });
+
+  /** The user has something in the input box, or did something on the page a moment ago: they may be about to write. */
+  function userWrites(): boolean {
+    return page.editorText() !== "" || Date.now() - userAt <= USER_AT_WORK_MS;
+  }
 
   /** The reply is known to be one on this page: gemini.google.com, or a page that was learned. */
   function canOpen(): boolean {
@@ -459,7 +473,9 @@ export function startBridge(page: Page): () => void {
   function tick(): void {
     if (!alive()) return;
     tickedAt = Date.now();
-    if (page.address() !== lastAddress) onNavigate(lastAddress);
+    // on the way to a new chat, openNewChat() looks after it
+    if (opening) navCheck = null;
+    else if (page.address() !== lastAddress) onNavigate(lastAddress);
     else if (navCheck) {
       if (Date.now() > navCheck.until) navCheck = null;
       else if (!page.sameConversation(navCheck.from)) {
@@ -469,7 +485,7 @@ export function startBridge(page: Page): () => void {
       }
     }
     measure("tick.theme", () => setTheme(pageIsDark()));
-    const finished = measure("tick.page", () => page.tick(active() && !learner, run !== null));
+    const finished = measure("tick.page", () => page.tick(active() && !learner && !opening, run !== null));
     if (flow?.stage === "sent" && page.progress()?.writing) flow.wroteAt = Date.now();
     if (programs.open && !answering.size && Date.now() - stateAt > SERVERS_AGAIN_MS) void refreshState();
     // after a reply was taken, what it leads to is known only below
@@ -497,15 +513,19 @@ export function startBridge(page: Page): () => void {
 
   /** Another conversation: nothing of this one goes there. */
   function leaveConversation(): void {
+    forgetConversation();
+    programs.left();
+    render();
+  }
+
+  function forgetConversation(): void {
     run?.abort();
     notice = null;
     pendingResults = null;
     passNext = false;
     flow = null;
     page.otherConversation();
-    programs.left();
     sessionStorage.removeItem(offKey("new"));
-    render();
   }
 
   // -------------------------------------------------------------------------------------------------------
@@ -692,14 +712,38 @@ export function startBridge(page: Page): () => void {
     render();
   }
 
-  /** Sends a program's message as the user's would go, with the instructions in front where the conversation has none. */
-  async function sendForProgram(text: string): Promise<"sent" | "held" | "failed"> {
+  /** Opens a new chat for a program's message: another conversation, but the program's message is still to go there. */
+  async function openNewChat(opened: boolean, wanted: () => boolean): Promise<NewChat> {
+    // an Enter of the user's meanwhile would send into the chat that is about to go
+    holding = opening = true;
+    let how: NewChat = "failed";
+    try {
+      how = await page.newChat(opened, () => !stopped && wanted() && !userWrites());
+      dbg("new chat", how);
+      return how;
+    } finally {
+      holding = opening = false;
+      if (how === "open" || page.address() !== lastAddress) {
+        forgetConversation();
+        lastAddress = page.address();
+      }
+      // an address may be that of a chat before (a page's home): the switch was that one's
+      if (how === "open") setChatOn(true);
+    }
+  }
+
+  /**
+   * Sends a program's message as the user's would go, with the instructions in front where the conversation has none.
+   * `first`: only into an empty conversation.
+   */
+  async function sendForProgram(text: string, first: boolean): Promise<"sent" | "held" | "failed" | "notEmpty"> {
     holding = true;
     try {
       const front = await textInFront();
       if (!active()) return "failed";
       // the user began to write while the tools were listed
-      if (page.editorText() !== "" || page.writing() || Date.now() - userAt <= USER_AT_WORK_MS) return "held";
+      if (page.writing() || userWrites()) return "held";
+      if (first && !page.empty()) return "notEmpty";
       page.replaceText([...front.parts, text].join("\n\n"));
       const end = letters(text).slice(-40);
       const inBox = () => letters(page.editorText()).endsWith(end);
@@ -881,6 +925,7 @@ export function startBridge(page: Page): () => void {
     void saveLayout(l).catch(failed("Could not keep the layout of this site with the picked element."));
     results = { roles: checkLayout(l), saved: true };
     overlay.show(() => outlineItems(l));
+    if (role === "newChat") programs.newChatShown();
     dbg("picked", role, l);
   }
 

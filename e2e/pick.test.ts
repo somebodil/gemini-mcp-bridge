@@ -83,7 +83,7 @@ describe("picking parts by hand", () => {
       assert.equal(await help.isVisible(), false);
       await row(page, "reply").getByRole("button", { name: "What to pick" }).hover();
       await help.waitFor();
-      assert.equal(await help.locator("tbody tr").count(), 7);
+      assert.equal(await help.locator("tbody tr").count(), 8);
       assert.equal(await help.locator("tr.this").getAttribute("data-role"), "reply");
       assert.match((await help.locator("tr.this").textContent()) ?? "", /The whole reply, its text and code blocks together/);
       // above the list

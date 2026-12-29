@@ -21,6 +21,7 @@
 import { CALL_KEY, looksLikeCall, MARK, parseBlock } from "../shared/protocol.ts";
 import { problem } from "../shared/report.ts";
 import { busyNow, contains, deepText, findAll, letters, matchesPattern, resolve, textNodesIn, textNodesWith, type Layout } from "./layout.ts";
+import { canPress, newChatButton, pressable, untilEmpty, type NewChat } from "./new-chat.ts";
 import {
   buttonOf,
   caretToStart,
@@ -416,6 +417,11 @@ interface Expect {
   away: number;
 }
 
+/** Where the address of the chat is kept that was left for a new one, for the page that comes when it is loaded anew. */
+const LEFT_KEY = "gmb-left";
+/** A new chat's first page has no more letters than this where the messages are (a greeting, some suggestions). */
+const FEW_LETTERS = 2000;
+
 /** The message not seen again this long after the address changed: it went to another conversation. */
 const AWAY_MS = 15_000;
 const count = (hay: string, needle: string) => (needle ? hay.split(needle).length - 1 : 0);
@@ -447,6 +453,10 @@ export class GenericPage implements Page {
   private readonly cards = new Map<Element, Card>();
   private layout: Layout | null = null;
   private prog: Progress | null = null;
+  /** The learned messages were seen on this page: where they are not drawn, there are none. */
+  private messagesSeen = false;
+  /** The New chat button was pressed on this page, or brought it here from another address. */
+  private newChatPressed = false;
 
   constructor() {
     window.addEventListener("focusin", this.onFocus, true);
@@ -698,6 +708,13 @@ export class GenericPage implements Page {
     return known.some((t) => text.includes(t));
   }
 
+  /** The messages of the learned kinds that are drawn; none where the page was not learned. */
+  private shownMessages(): Element[] {
+    return this.turns()
+      .map((x) => x.el)
+      .filter(isShown);
+  }
+
   /**
    * The messages of the conversation, where the page was learned: the user's messages and the replies of the
    * learned kinds that are drawn. None in a new chat, where the learned input box is (its first page may be built
@@ -706,9 +723,7 @@ export class GenericPage implements Page {
    */
   private learnedMessages(): Element[] | null {
     if (!this.layout?.reply) return null;
-    const shown = this.turns()
-      .map((x) => x.el)
-      .filter(isShown);
+    const shown = this.shownMessages();
     return shown.length || resolve(this.layout.input) ? shown : null;
   }
 
@@ -767,6 +782,41 @@ export class GenericPage implements Page {
     };
     this.latest = { sig: "", since: Date.now() };
     dbg("expecting", this.expecting.before.size, this.expecting.last?.localName);
+  }
+
+  /**
+   * Known only where the page was learned: none of the learned messages is drawn. That no other messages are there, of
+   * a page that changed since, is told by messages of the learned kinds seen before, or by the learned input box; a new
+   * chat's first page may have another one, and then by the New chat button pressed and little text on the page.
+   */
+  empty(): boolean {
+    if (!this.layout?.reply || !this.editor()) return false;
+    if (this.shownMessages().length) {
+      this.messagesSeen = true;
+      return false;
+    }
+    return this.messagesSeen || resolve(this.layout.input) !== null || (this.newChatPressed && letters(conversationText(this.column())).length <= FEW_LETTERS);
+  }
+
+  async newChat(opened: boolean, may: () => boolean): Promise<NewChat> {
+    // at the same address, the page loaded anew may be the old chat, its messages still to come
+    const from = sessionStorage.getItem(LEFT_KEY);
+    sessionStorage.removeItem(LEFT_KEY);
+    if (opened && from !== null && from !== this.address()) this.newChatPressed = true;
+    if (!opened) {
+      const b = newChatButton(this.layout, this.shownMessages());
+      // an empty chat is opened anew too, where the page lets it: that it is empty is less sure here than on Gemini
+      const empty = this.empty();
+      if (b && canPress(b)) {
+        if (!may()) return "held";
+        this.newChatPressed = true;
+        sessionStorage.setItem(LEFT_KEY, this.address());
+        (pressable(b) as HTMLElement).click();
+      } else if (!empty) return b || this.layout?.newChat ? "hidden" : "noButton";
+    }
+    const open = await untilEmpty(() => this.empty(), may);
+    sessionStorage.removeItem(LEFT_KEY);
+    return open ? "open" : may() ? "failed" : "held";
   }
 
   unexpect(): void {

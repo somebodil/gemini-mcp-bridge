@@ -19,7 +19,7 @@ import {
 } from "../shared/config.ts";
 import { h } from "../shared/dom.ts";
 import { roleName, statusView, t } from "../shared/i18n.ts";
-import { LAYOUTS_KEY, loadLayouts, ROLES, storeLayout, validLayouts, type Layout, type Role } from "../shared/layouts.ts";
+import { EXTRA_ROLES, LAYOUTS_KEY, loadLayouts, ROLES, storeLayout, validLayouts, type Layout, type Role } from "../shared/layouts.ts";
 import { failed, problem } from "../shared/report.ts";
 import { policyOf } from "../shared/tools.ts";
 
@@ -177,9 +177,9 @@ async function renderLayouts(given?: Record<string, Layout>): Promise<void> {
   const names = (roles: readonly Role[]) => roles.map(roleName).join(", ");
   const rows = all.map(([site, l]) => {
     const found = ROLES.filter((r) => l[r] !== undefined);
-    const missing = ROLES.filter((r) => !found.includes(r));
+    const missing = ROLES.filter((r) => !found.includes(r) && !EXTRA_ROLES.includes(r));
     const about = [t("optLearnedAt", { date: new Date(l.at).toLocaleString() })];
-    about.push(t("optParts", { n: found.length, all: ROLES.length }));
+    about.push(t("optParts", { n: found.length, all: found.length + missing.length }));
     if (missing.length) about.push(t("optMissing", { names: names(missing) }));
     if (l.picked?.length) about.push(t("optPickedParts", { names: names(l.picked) }));
     const del = h("button", {}, t("optDelete"));

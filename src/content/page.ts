@@ -3,6 +3,7 @@
 
 import type { ParsedCall, ParseProblem } from "../shared/protocol.ts";
 import type { Layout } from "./layout.ts";
+import type { NewChat } from "./new-chat.ts";
 import type { Card } from "./ui.ts";
 
 /** The calls of one code block of a reply, with the card that shows them. */
@@ -75,6 +76,14 @@ export interface Page {
   /** A message is going out (`text` as sent): its answer is the next reply to handle. */
   expect(text: string, given?: string): void;
   unexpect(): void;
+  /** The page shows a chat with no message in it, and its input box. */
+  empty(): boolean;
+  /**
+   * Opens a new chat, and tells how it went once the page shows it empty (new-chat.ts). `opened`: the page was loaded
+   * anew on the way there, and only has to show it. Nothing is pressed any more once `may` says no.
+   */
+  newChat(opened: boolean, may: () => boolean): Promise<NewChat>;
+
   /** Every tick: watches the replies and returns the awaited one once it is finished. Not while `busy`. */
   tick(active: boolean, busy: boolean): Finished | null;
   /** Another conversation was opened: nothing waited for in the last one counts here. */
@@ -428,6 +437,12 @@ export function typeText(ed: HTMLElement, text: string): boolean {
 /** Names of send and stop buttons. */
 export const SEND = /(^|[^a-z])(send|submit)([^a-z]|$)|보내기|전송|제출/i;
 export const STOP = /(^|[^a-z])stop([^a-z]|$)|중지|정지|중단/i;
+
+/** What a New chat button is called: the whole of a name, but for signs before it and a shortcut after it. */
+export const NEW_CHAT =
+  /^[^\p{L}]*(?:(?:(?:start|open|create|begin)\s+)?(?:an?\s+)?new\s+(?:chat|conversation|session|thread)|(?:새|새로운)\s*(?:채팅|대화|세션)(?:\s*(?:시작|열기|만들기)(?:하기)?)?)[^\p{L}\p{N}]*(?:(?:ctrl|control|shift|alt|cmd|command)\b.*|\p{Lu})?$/iu;
+/** The same in a test id, an id or a class, where the button has no such name. */
+export const NEW_CHAT_ID = /(^|[-_\s])new[-_]?(chat|conversation|session|thread)([-_]?(button|btn|link))?(?=\s|$)/i;
 
 /** Where a button's name is, besides its text. */
 const NAME_ATTRIBUTES = ["aria-label", "title", "data-test-id", "data-testid", "mattooltip", "icon"];

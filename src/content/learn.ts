@@ -26,7 +26,8 @@ import {
   type Locator,
   type Role,
 } from "./layout.ts";
-import { buttonOf, composerOf, deepElements, deepTarget, editableOf, fromOurs, isButtonish, isOurs, parentOf, plainEnter, selectAllIn, SEND, shadowOf, short, STOP, typeText, valueOf } from "./page.ts";
+import { buttonAt, newChatButton, pressable } from "./new-chat.ts";
+import { buttonOf, composerOf, deepElements, deepTarget, editableOf, fromOurs, isButtonish, isOurs, isShown, nameOf, parentOf, plainEnter, selectAllIn, SEND, short, STOP, typeText, valueOf } from "./page.ts";
 import { timed } from "./perf.ts";
 
 const TICK_MS = 300;
@@ -39,9 +40,10 @@ const BUSY_START_MS = 5000;
 /** A click after which the input box still holds the test message this long did not send it. */
 const SEND_CONFIRM_MS = 10_000;
 
-type Step = "input" | "send" | "busy" | "mine" | "reply" | "code" | "end";
-const STEPS: readonly Step[] = ["input", "send", "busy", "mine", "reply", "code", "end"];
-export type Found = "ok" | "unsure" | "missing";
+type Step = "input" | "send" | "busy" | "mine" | "reply" | "code" | "end" | "newChat";
+const STEPS: readonly Step[] = ["input", "send", "busy", "mine", "reply", "code", "end", "newChat"];
+/** "without": a part that can be done without (EXTRA_ROLES) is not known. */
+export type Found = "ok" | "unsure" | "missing" | "without";
 
 export interface RoleResult {
   role: Role;
@@ -127,11 +129,6 @@ function clickableOf(e: MouseEvent): Element | null {
   return found;
 }
 
-/** A custom button element takes clicks on its inner <button>: that one is the one to press. */
-function pressable(b: Element): Element {
-  return shadowOf(b)?.querySelector("button") ?? b;
-}
-
 /** `el` and the elements around it, up to the document, through shadow roots. */
 function chain(el: Element): Element[] {
   const out: Element[] = [];
@@ -161,6 +158,7 @@ export class Learner {
   private readonly locators = new Map<string, Locator>();
   private mineSeen = false;
   private parts: Parts | null = null;
+  private newChat: Element | null = null;
   private replyText = "";
   private replyChangedAt = 0;
   private complete = false;
@@ -447,6 +445,7 @@ export class Learner {
       reply: !!this.parts,
       code: !!this.parts?.code,
       end: this.complete,
+      newChat: !!this.findNewChat(),
     };
     const detail: Partial<Record<Step, string>> = {
       input: short(this.input),
@@ -455,6 +454,7 @@ export class Learner {
       mine: short(this.parts?.mine ?? null),
       reply: short(this.parts?.reply ?? null),
       code: short(this.parts?.code ?? null),
+      newChat: short(this.newChat),
     };
     const firstOpen = STEPS.find((s) => !done[s]);
     return {
@@ -462,11 +462,17 @@ export class Learner {
         done[step]
           ? { step, state: "done", detail: detail[step] || undefined }
           : this.complete
-            ? { step, state: "skip", detail: step === "busy" ? t("noteNoChange") : t("noteNotSeen") }
+            ? { step, state: "skip", detail: t(step === "busy" ? "noteNoChange" : step === "newChat" ? "noteNoNewChat" : "noteNotSeen") }
             : { step, state: step === firstOpen ? "now" : "todo" },
       ),
       complete: this.complete,
     };
+  }
+
+  /** The New chat button, by its name: nothing is asked of the user for it. */
+  private findNewChat(): Element | null {
+    if (!this.newChat?.isConnected) this.newChat = newChatButton(null, this.parts ? [this.parts.mine, this.parts.reply] : []);
+    return this.newChat;
   }
 
   private changed(): void {
@@ -562,10 +568,18 @@ export class Learner {
     } else {
       for (const role of ["list", "mine", "reply", "code"] as const) add(role, "missing", null, t("noteNotSeen"));
     }
+    const newChat = this.findNewChat();
+    if (newChat) {
+      layout.newChat = newChatPart(newChat);
+      add("newChat", "ok", newChat, t("noteByName"));
+    } else add("newChat", "without", null, t("noteNoNewChat"));
     roles.sort((a, b) => ROLES.indexOf(a.role) - ROLES.indexOf(b.role));
     return { layout: layout.input || layout.reply ? layout : null, roles };
   }
 }
+
+const messagesOf = (layout: Layout, list: Element) => [...findAll(layout.mine, list), ...findAll(layout.reply, list)];
+const newChatPart = (el: Element): Layout["newChat"] => ({ at: locatorOf(el, true), name: nameOf(el) });
 
 /** A kept layout checked against the page as it is now: what is there, what is not. */
 export function checkLayout(layout: Layout): RoleResult[] {
@@ -582,7 +596,12 @@ export function checkLayout(layout: Layout): RoleResult[] {
   };
   const busy = one("busy", layout.busy?.at);
   if (busy.el) busy.note = busyNow(layout.busy) ? t("noteBusyNow") : t("noteIdleNow");
-  const all = [one("input", layout.input), one("send", layout.send), busy, one("list", layout.list), kind("mine", layout.mine), kind("reply", layout.reply), kind("code", layout.code)];
+  const newChat = (): RoleResult => {
+    const el = newChatButton(layout, messagesOf(layout, list));
+    if (el) return { role: "newChat", found: "ok", el, note: !isShown(el) ? t("noteNotShown") : el === resolve(layout.newChat?.at) ? undefined : t("noteByName") };
+    return { role: "newChat", found: "without", el: null, note: t(layout.newChat ? "noteNotOnPage" : "noteNoNewChat") };
+  };
+  const all = [one("input", layout.input), one("send", layout.send), busy, one("list", layout.list), kind("mine", layout.mine), kind("reply", layout.reply), kind("code", layout.code), newChat()];
   for (const r of all) if (layout.picked?.includes(r.role)) r.note = r.note ? `${r.note} · ${t("notePicked")}` : t("notePicked");
   return all;
 }
@@ -608,6 +627,9 @@ export function withPicked(layout: Layout | null, role: Role, el: Element): { la
     case "list":
       l.list = locatorOf(el);
       break;
+    case "newChat":
+      l.newChat = newChatPart(buttonAt(el));
+      break;
     default: {
       // not the other kinds, nor the elements around it (one message must not be matched twice)
       const others = role === "mine" ? findAll(l.reply, list) : role === "reply" ? findAll(l.mine, list) : [...findAll(l.mine, list), ...findAll(l.reply, list)];
@@ -631,6 +653,8 @@ export function outlineItems(layout: Layout): { role: Role; el: Element }[] {
   const busy = resolve(layout.busy?.at);
   if (busy && !out.some((o) => o.el === busy)) out.push({ role: "busy", el: busy });
   const list = resolve(layout.list) ?? document.body;
+  const newChat = newChatButton(layout, messagesOf(layout, list));
+  if (newChat) out.push({ role: "newChat", el: newChat });
   // the last ones (the newest messages, where the test message is): a long conversation has more than are outlined
   const mine = findAll(layout.mine, list).slice(-50);
   const replies = findAll(layout.reply, list).slice(-50);

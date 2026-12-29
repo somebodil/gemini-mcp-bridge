@@ -14,6 +14,7 @@
     </style>
   </head>
   <body>
+    <nav></nav>
     <div id="chat"></div>
     <div class="input">
       <rich-textarea><div class="ql-editor ql-blank" contenteditable="true"><p><br /></p></div></rich-textarea>
@@ -26,6 +27,37 @@
       window.__replies = window.__replies || [];
       let chat = document.getElementById("chat");
       const ed = document.querySelector(".ql-editor");
+      // The New chat link of the side bar, to the address of a new chat (of the same Gem in a Gem's chat). Options
+      // (window.__opts.newChat): "none": there is none; "dead": it does nothing; "asks": a dialog asks first, as signed
+      // out; "old": the old messages are there again a moment later, and when the page is loaded anew.
+      const O = window.__opts || {};
+      const HOME = location.pathname.match(/^\/gem\/[^/]+/)?.[0] ?? "/app";
+      if (O.newChat !== "none") {
+        const a = document.createElement("a");
+        a.href = HOME;
+        a.setAttribute("aria-label", "New chat");
+        a.textContent = "New chat";
+        a.addEventListener("click", (e) => {
+          e.preventDefault();
+          window.__pressed = (window.__pressed ?? 0) + 1;
+          if (O.newChat === "dead") return;
+          if (O.newChat === "old") {
+            const old = [...chat.children];
+            sessionStorage.setItem("old", "1");
+            window.__newChat();
+            setTimeout(() => chat.append(...old), 200);
+          } else if (O.newChat === "asks") {
+            const d = document.createElement("reset-chat-signed-out-dialog");
+            d.innerHTML = `<gem-button data-test-id="cancel-button"><button>Cancel</button></gem-button><gem-button data-test-id="confirm-button"><button>New chat</button></gem-button>`;
+            d.querySelector("[data-test-id=confirm-button] button").addEventListener("click", () => {
+              d.remove();
+              window.__newChat();
+            });
+            document.body.append(d);
+          } else window.__newChat();
+        });
+        document.querySelector("nav").append(a);
+      }
       const sb = document.querySelector(".send-button");
       let model = "";
       // like Quill: one line per paragraph
@@ -46,7 +78,7 @@
         model = "";
         addQuery(text);
         // a new chat gets an id of its own (the first one 0123456789abcdef)
-        if (!/\/app\/[0-9a-f]{8,}/.test(location.pathname)) history.pushState({}, "", `/app/0123456789abcde${(15 + window.__chatGen).toString(16)}`);
+        if (!/\/[0-9a-f]{8,}$/.test(location.pathname)) history.pushState({}, "", `${HOME}/0123456789abcde${(15 + window.__chatGen).toString(16)}`);
         sb.classList.replace("submit", "stop");
         // the extension's test message (learning the page) gets the code block it asks for, as Gemini
         const test = text.match(/"gmb_test":\s*"([^"]+)"/);
@@ -66,7 +98,7 @@
       // like New chat: back to /app with no messages; keep: the old conversation stays in the page, hidden
       window.__newChat = ({ keep = false } = {}) => {
         window.__chatGen++;
-        history.pushState({}, "", "/app");
+        history.pushState({}, "", HOME);
         if (keep) {
           const fresh = document.createElement("div");
           chat.style.display = "none";
@@ -131,6 +163,7 @@
         r.append(mc);
         chat.append(r);
       };
+      if (O.newChat === "old" && sessionStorage.getItem("old")) window.addResponse("An old answer.");
       for (const md of window.__initial || []) window.addResponse(md);
     </script>
   </body>

@@ -86,8 +86,9 @@ local-mcp-bridge-server <version>
    URL:    http://127.0.0.1:7341/ask
    Header: Authorization: Bearer 3q2-...
    Tools:  ask_web_chat
-   Needs:  the extension 0.15.0 or later, and in the chat's tab, under its
-           corner button, "Let programs on this computer write here" on
+   Needs:  the extension 0.15.0 or later (for a question in a new chat 0.16.0),
+           and in the chat's tab, under its corner button, "Let programs on
+           this computer write here" on
 
 From another computer, or through a forwarded port: the same with that address and port.
 
@@ -165,6 +166,10 @@ An AI agent on your computer (Claude Code, for example) can ask the chat in a ta
 
 - The message goes into the conversation as yours would, with the agent's name in front (`[Claude Code] ...`). It waits while you write or Gemini answers, and for three seconds after your last key or click on the page. Your own text is never changed or sent.
 - In an empty conversation it is the first message, with the instructions and the tool list in front.
+- The conversation goes on from one question to the next. With 0.16.0 and later (and local-mcp-bridge-server 0.19.0 or later), the agent can ask in a **new chat**: *"Ask Gemini in a new chat ..."*, and it does so by itself for a question that has nothing to do with the ones before. The extension then presses the page's **New chat**, makes sure the chat is empty, and only then writes. When no empty chat comes up, nothing is sent, and the agent is told why. *Programs may write* stays on, and the messages in a row (below) count on.
+    - Signed in, the old conversation stays in your history. Signed out, Gemini keeps only one: the extension says yes to its question whether that one may be cleared.
+    - In a Gem's chat, it is a new chat of the same Gem.
+    - Another chat page needs its New chat button known (below).
 - When Gemini calls tools on the way, they run by your settings (*Auto*, *Ask*, *Off*), and the agent gets the last reply.
 - After 20 messages in a row with nothing from you in the chat (*Behavior* in the options), the next is refused, and the line above the corner button offers **Let it go on**.
 - On a page other than gemini.google.com, the page has to be learned first (below).
@@ -180,9 +185,11 @@ On a page other than gemini.google.com, for example Gemini Enterprise (`vertexai
 1. Click the input box: a test message goes in. It asks for one short JSON code block back.
 2. Send it, with the send button or Enter (Ctrl+Enter on a page that sends that way: the extension then leaves Enter alone there and sends with Ctrl+Enter too). Meanwhile the extension only watches: nothing goes along with the message, and no tool runs.
 3. A list of steps fills in as the extension sees each part: the input box, the send button, what shows that the page is writing (most often a stop button), your message, the reply, and the code block in it. When everything was seen, press **Stop learning**.
-4. The extension lists what it learned and outlines each part on the page: ✓ sure, ? a guess, ✗ not found. If a part is wrong, press **Pick** beside it and click the right element on the page: ↑ goes one layer out, ↓ back in, ← and → go to the element before and after it in the same layer, Enter picks, Esc cancels. The **?** beside it shows a table of what to pick for each part. Or press **Learn again**.
+4. The extension lists what it learned and outlines each part on the page: ✓ sure, ? a guess, ✗ not found, – not found and rarely needed. If a part is wrong, press **Pick** beside it and click the right element on the page: ↑ goes one layer out, ↓ back in, ← and → go to the element before and after it in the same layer, Enter picks, Esc cancels. The **?** beside it shows a table of what to pick for each part. Or press **Learn again**.
 
 What it learned is kept for the site (its address without the path) and used in every tab of it. The options page lists the learned sites; delete one to go back to guessing there. gemini.google.com is not learned: the extension knows its page.
+
+**The New chat button** is needed only when [a program asks in a new chat](#asked-by-an-ai-agent-on-the-command-line). Learning finds it by its name (*New chat*, *New conversation*, *새 채팅*, *새 대화* and the like); where it does not, the list shows – beside it, and everything else works. To show it by hand: if it is in a side bar, open that first, then corner button, **What it learned**, **Pick** beside *New chat button*, and click the button on the page. A page learned with an earlier version need not be learned again. While the side bar with the button is folded away, no new chat is opened: the extension does not unfold it.
 
 **Not learned,** the extension guesses: the input box is the box you type in, the send and stop buttons are found by their names (*Send*, *Submit*, *Stop*, *보내기*, *중지*), and a tool call is a code block that appears after your message went out (also inside web components).
 
@@ -224,6 +231,7 @@ Your settings stay. The server updates the same way it was installed: `npx` take
 | *No reply found yet* on a learned page | The page changed since it was learned: press **Learn again** on that line. The line comes up three minutes after a message went out with nothing seen of its answer, or half a minute after the page stopped writing. |
 | The results of a call sit in the input box for a while | The page still writes (its stop button shows) and takes no message: the results go out by themselves when it stops. Pressing the stop button keeps them in the box. |
 | The AI thinks for minutes before it answers | Nothing to do. While the page shows that it writes (its stop button), the extension waits; it stops waiting for an answer only after ten minutes without any sign of it. |
+| An agent on the command line is told *Not sent: ...* for a question in a new chat | The page's New chat button is not known yet (press **Show the New chat button** in the extension's line on the page, then click the page's button), or its side bar is folded (open it), or no empty chat came up (look at the tab). Nothing went into the old conversation. |
 | Gemini says it cannot access your computer | Start a new chat: the instructions go with the first message of a chat. Check that the corner button is there and shows tools, and not *Off*. |
 | Gemini writes a call, but nothing happens | Look at the card under it: a tool set to *Ask* waits for **Run**. A call in a chat opened from the history never runs: only replies written while the page is open do. |
 | A call ends in an error, a reply waits forever, or a command does something other than in your terminal | Open DevTools (F12) on the chat page: every problem the extension runs into is an error in the console that starts with `[MCP Bridge]`. Its details are written out in the line itself, so a line copied from the console, or read under *Errors* in `chrome://extensions`, holds them all. A failed call comes with the arguments sent (each string up to 4,000 characters, its start and its end), the server, the call's time limit, when it started, and the error with its cause. A call the extension could not read comes with all of what Gemini wrote for it, with where JSON.parse stopped; a reply it stopped waiting for, text or results the page did not take, and a server it cannot reach are there too. The service worker's console (`chrome://extensions`, MCP Bridge, *service worker*) shows the problems with the servers, and local-mcp-bridge-server prints each request and its reply. The card shows the arguments as the tool gets them: a command copied from it runs the same in a terminal. |
@@ -261,7 +269,7 @@ Read this before you use it: tools run by themselves unless you say otherwise.
 
 ## Limits
 
-- The extension reads and writes Gemini's page, which Google can change at any time. When Gemini changes its page, the extension may stop working until it is updated. All of what it relies on is in [`src/content/gemini.ts`](src/content/gemini.ts); for other pages, in [`src/content/generic.ts`](src/content/generic.ts).
+- The extension reads and writes Gemini's page, which Google can change at any time. When Gemini changes its page, the extension may stop working until it is updated. All of what it relies on is in [`src/content/gemini.ts`](src/content/gemini.ts); for other pages, in [`src/content/generic.ts`](src/content/generic.ts), and for their New chat button in [`src/content/new-chat.ts`](src/content/new-chat.ts).
 - Generic mode without learning guesses: a page whose send button has no name, or that shows code blocks without `<pre>`, `<code>` or a monospace font, needs to be learned. So does a page that keeps the same address for a new chat and shows the old chat's last message in the middle of the new chat's first page (as a card): not learned, the new chat looks like the old one there, and gets no instructions. A learned page that changes how it looks needs to be learned again; the status line says so when it finds no reply. How a page is learned is in [`src/content/learn.ts`](src/content/learn.ts) and [`src/content/layout.ts`](src/content/layout.ts).
 - Gemini follows the protocol well, but it is a protocol in text: now and then Gemini writes a call in the wrong shape, or forgets the instructions in a very long conversation. A call it cannot read gets an error back, so that Gemini can write it again. When the tool list changes, the next message carries the new list.
 - At most 10 calls of one reply run, one after the other, except calls in a row of tools that only read (their server says so) and run without asking: those run side by side. Their results go back in one message, in order. The instructions tell Gemini so; a call after the 10th gets an error back, and Gemini asks for it in its next reply.

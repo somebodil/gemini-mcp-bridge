@@ -16,7 +16,7 @@ import { after, before, beforeEach, describe, it } from "node:test";
 import type { Page } from "playwright";
 import { MARK } from "../src/shared/protocol.ts";
 import { auto, startHarness, type Harness } from "./harness.ts";
-import { box, button, closeResults, startLearning } from "./learning.ts";
+import { enterpriseEditor, learnEnterprise } from "./learning.ts";
 
 const MOCK = readFileSync(join(import.meta.dirname, "mock-enterprise.html"), "utf8");
 const SITE = "https://vertexaisearch.cloud.google.com";
@@ -90,34 +90,8 @@ async function waitLog(c: Chat, pattern: RegExp, times: number, timeout = 30_000
   }
 }
 
-/** The input box there is now (Playwright's selectors go through open shadow roots). */
-const editor = (page: Page) => page.locator(".ProseMirror").last();
-
-async function learn(page: Page): Promise<void> {
-  await startLearning(page);
-  await editor(page).click();
-  await page.waitForFunction(() => {
-    const find = (root: Document | ShadowRoot): string | null => {
-      for (const el of root.querySelectorAll("*")) {
-        if (el.classList.contains("ProseMirror")) return (el as HTMLElement).innerText;
-        if (el.shadowRoot) {
-          const t = find(el.shadowRoot);
-          if (t !== null) return t;
-        }
-      }
-      return null;
-    };
-    return find(document)?.includes("gmb_test");
-  });
-  await page.keyboard.press("Enter");
-  await box(page).filter({ hasText: "Everything seen" }).waitFor({ timeout: 30_000 });
-  await button(page, "Stop learning").click();
-  await box(page).filter({ hasText: "What the extension learned" }).waitFor();
-  await closeResults(page);
-}
-
 async function say(page: Page, text: string): Promise<void> {
-  await editor(page).click();
+  await enterpriseEditor(page).click();
   await page.keyboard.type(text);
   await page.keyboard.press("Enter");
 }
@@ -131,7 +105,7 @@ async function scenario(opts: Opts, learned: boolean): Promise<void> {
   try {
     const first = learned ? 1 : 0;
     if (learned) {
-      await learn(c.page);
+      await learnEnterprise(c.page);
       // the test message made a conversation: back to a new one, as the user starts
       await c.page.evaluate(() => (window as unknown as MockWindow).__newChat());
     }

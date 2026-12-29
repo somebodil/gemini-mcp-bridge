@@ -22,7 +22,9 @@
       // conversation; with the first message it becomes a conversation, at /home/cid/<cid>/r/session/<n>.
       // Options (window.__opts): sessionAt "submit" (default) or "answer": when the address gets its session; keepOld:
       // a new chat leaves the old conversation in the page, hidden; recent: the home page shows the chats' titles as
-      // cards under the search bar. window.__newChat() is the New chat button of the list.
+      // cards under the search bar; button: what the New chat button is called ("New chat"); dead: it does nothing;
+      // loads: it loads the page anew. window.__newChat() is the New chat button of the list, window.__fold(on) folds the
+      // side bar away.
       const O = window.__opts || {};
       window.__sent = [];
       window.__replies = window.__replies || [];
@@ -69,9 +71,13 @@
         appRoot.querySelector("ucs-nav-panel"),
         `.new-chat { margin: 12px; } .conversation-list { padding: 0 8px; }
          .list-item { display: block; width: 100%; text-align: left; border: 0; background: none; padding: 6px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }`,
-        `<button class="new-chat">New chat</button><div class="conversation-list"></div>`,
+        `<button class="${O.button === undefined ? "new-chat" : "pencil"}">${O.button ?? "New chat"}</button><div class="conversation-list"></div>`,
       );
-      navRoot.querySelector(".new-chat").addEventListener("click", () => newChat());
+      navRoot.querySelector("button").addEventListener("click", () => {
+        if (O.loads) location.assign(HOME);
+        else if (!O.dead) newChat();
+      });
+      window.__fold = (on) => (appRoot.querySelector("mat-sidenav").style.display = on ? "none" : "");
       const chatList = navRoot.querySelector(".conversation-list");
       const titles = [];
 

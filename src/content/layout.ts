@@ -11,7 +11,7 @@
 
 import { LAYOUTS_KEY, loadLayouts, storeLayout, type Layout, type Locator, type Pattern } from "../shared/layouts.ts";
 import { problem, problemOnce } from "../shared/report.ts";
-import { deepElements, isOurs, isShown, nameOf, NO_TEXT, parentOf, shadowOf, treesUnder } from "./page.ts";
+import { deepElements, isOurs, isShown, nameOf, NEW_CHAT_ID, NO_TEXT, parentOf, shadowOf, treesUnder } from "./page.ts";
 
 export { ROLES, type Layout, type Locator, type Pattern, type Role } from "../shared/layouts.ts";
 
@@ -29,7 +29,8 @@ function fewDigits(s: string): boolean {
 /** A class a framework did not make up for this load, and that does not tell a state. */
 function stableClass(c: string): boolean {
   if (c.length > 40 || !/^[A-Za-z_-][\w-]*$/.test(c) || !fewDigits(c)) return false;
-  if (MADE_UP_PREFIX.test(c) || STATE_WORDS.test(c)) return false;
+  // "new" tells a state, but not in the class of a New chat button
+  if (MADE_UP_PREFIX.test(c) || (STATE_WORDS.test(c) && !NEW_CHAT_ID.test(c))) return false;
   // a hash: upper and lower case letters and a digit, nothing between them
   return !/^(?=.*\d)(?=.*[a-z])(?=.*[A-Z])[A-Za-z0-9]+$/.test(c);
 }

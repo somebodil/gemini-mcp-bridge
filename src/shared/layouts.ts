@@ -2,8 +2,10 @@
 // site (its origin). The content script reads and writes its own site's (content/layout.ts); the options page
 // lists them all and deletes them. How a layout is kept is told in content/layout.ts.
 
-export type Role = "input" | "send" | "busy" | "list" | "mine" | "reply" | "code";
-export const ROLES: readonly Role[] = ["input", "send", "busy", "list", "mine", "reply", "code"];
+export type Role = "input" | "send" | "busy" | "list" | "mine" | "reply" | "code" | "newChat";
+export const ROLES: readonly Role[] = ["input", "send", "busy", "list", "mine", "reply", "code", "newChat"];
+/** The parts a page can do without: only a program that asks in a new chat needs them. */
+export const EXTRA_ROLES: readonly Role[] = ["newChat"];
 
 /** One element: a selector per tree, from the document down through the shadow roots that hold it. */
 export type Locator = string[];
@@ -27,6 +29,8 @@ export interface Layout {
   mine?: Pattern;
   reply?: Pattern;
   code?: Pattern;
+  /** The New chat button, and what it was called: another button may be in its place. Not in what earlier versions learned. */
+  newChat?: { at: Locator; name: string };
   /** Roles the user picked by hand. */
   picked?: Role[];
 }

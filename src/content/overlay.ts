@@ -15,6 +15,7 @@ export const ROLE_COLOR: Record<Role, string> = {
   mine: "#007b83",
   reply: "#d93025",
   code: "#b06000",
+  newChat: "#5f6368",
 };
 
 /** The name tag of a box: above it, below it at the top edge of the window (the outlines' and the picker's). */

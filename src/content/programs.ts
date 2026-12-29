@@ -6,6 +6,7 @@
 import { ANSWER_PORT, type AnswerEvent, type AnswerRequest, type ChatState, type ProgramMessage } from "../shared/answer.ts";
 import { t } from "../shared/i18n.ts";
 import { problem } from "../shared/report.ts";
+import type { NewChat } from "./new-chat.ts";
 import { dbg } from "./page.ts";
 import type { FlowView } from "./ui.ts";
 
@@ -18,14 +19,23 @@ export interface ChatHost {
   servers(): string[] | null;
   /** The extension works in this chat (not turned off, not learning the page). */
   active(): boolean;
-  /** A message can go in now: the user is not writing, no reply is awaited or written, no call runs. */
-  free(): boolean;
+  /** A message can go in now, or a new chat be opened for it: the user is not writing, no reply is awaited or written, no call runs. */
+  free(newChat: boolean): boolean;
   /** A call of the chat's AI runs. */
   running(): boolean;
   /** An exchange goes on: a reply is awaited, a call runs or waits for Run, results wait for the user. */
   busy(): boolean;
-  /** Puts the message in and sends it. "held": the user began to write meanwhile; nothing went in. */
-  send(text: string): Promise<"sent" | "held" | "failed">;
+  /** Opens a new chat, as long as it is `wanted`; `opened`: the page was loaded anew on the way there. */
+  newChat(opened: boolean, wanted: () => boolean): Promise<NewChat>;
+  /** The chat on the page has no message yet. */
+  empty(): boolean;
+  /**
+   * Puts the message in and sends it. "held": the user began to write meanwhile; nothing went in. `first`: only as the
+   * first message of the chat, "notEmpty" where it has others.
+   */
+  send(text: string, first: boolean): Promise<"sent" | "held" | "failed" | "notEmpty">;
+  /** Has the user show the page's New chat button; undefined where the page is known (gemini.google.com). */
+  showNewChat?: () => void;
   /** Messages in a row at most, till the user does something in the chat. */
   most(): number;
   render(): void;
@@ -33,13 +43,31 @@ export interface ChatHost {
   pulse(): void;
 }
 
-type Stage = "held" | "sending" | "sent";
+type Stage = "held" | "opening" | "sending" | "sent";
+
+/** What a program and the user are told when no new chat was opened. Nothing was sent then. */
+const NO_NEW_CHAT = {
+  noButton: {
+    seen: "programsNoNewChat",
+    told: () => `the extension does not know the New chat button of this page yet. Tell the user to show it once, in that tab: "${t("programsShowNewChat")}" in the extension's box on the page, then a click on the page's New chat button.`,
+  },
+  hidden: {
+    seen: "programsNewChatHidden",
+    told: () => "the page's New chat button cannot be pressed now; the side bar it is in may be folded. Tell the user to open the side bar in that tab.",
+  },
+  failed: {
+    seen: "programsNewChatFailed",
+    told: () => "the extension tried to open a new chat, but the page did not show an empty one. Tell the user to look at that tab.",
+  },
+} as const;
 
 /** One server that takes answers: its port, and the message of a program it gave. */
 class Line {
   readonly server: string;
   message: ProgramMessage | null = null;
   stage: Stage = "held";
+  /** The new chat for the message was opened on this page. */
+  opened = false;
   private readonly port: chrome.runtime.Port;
   private told = "";
 
@@ -69,8 +97,14 @@ class Line {
 
   reply(text: string, isError: boolean): void {
     if (this.message) this.post({ type: "reply", id: this.message.id, text, isError });
+    this.clear();
+  }
+
+  /** No message is under way here any more. */
+  clear(): void {
     this.message = null;
     this.stage = "held";
+    this.opened = false;
   }
 
   close(): void {
@@ -93,6 +127,8 @@ export class Programs {
   private inRow = 0;
   /** The program that was told to stop, when there were too many in a row. */
   private paused: string | null = null;
+  /** The program for which no new chat was opened last, and why: till another message comes, or the user did something. */
+  private noNewChat: { from: string; why: keyof typeof NO_NEW_CHAT } | null = null;
   private aliveAt = 0;
   /** The line that wakes the page now. */
   private pulsing: Line | null = null;
@@ -114,6 +150,7 @@ export class Programs {
     this.on = on;
     this.inRow = 0;
     this.paused = null;
+    this.noNewChat = null;
     if (!on) this.close("The user no longer lets programs write in this chat.");
     this.step();
     this.host.render();
@@ -123,6 +160,12 @@ export class Programs {
   userDid(): void {
     this.inRow = 0;
     this.paused = null;
+    this.noNewChat = null;
+  }
+
+  /** The user showed the New chat button. */
+  newChatShown(): void {
+    this.noNewChat = null;
   }
 
   /** At each tick, and when something changed: opens and closes the lines, tells the servers, sends what can go. */
@@ -139,14 +182,13 @@ export class Programs {
     }
     if (!this.now) this.now = [...this.lines.values()].find((l) => l.message) ?? null;
     const now = this.now;
-    if (now?.stage === "held" && this.host.free()) void this.go(now);
+    if (now?.stage === "held" && this.host.free(this.opensFirst(now))) void this.go(now);
     else if (now?.stage === "sent") this.watch(now);
     this.tell();
   }
 
   private tell(): void {
-    const running = this.host.running();
-    for (const l of this.lines.values()) l.wait(running ? "running" : l.message ? (l.stage === "held" ? "held" : "answering") : "ready");
+    for (const l of this.lines.values()) l.wait(this.stateOf(l));
     // the message is worked on while nobody looks: the page's timers alone would take minutes for it
     const pulsing = document.hidden ? this.now : null;
     if (pulsing === this.pulsing) return;
@@ -170,6 +212,7 @@ export class Programs {
         const next = this.connect(server);
         next.message = line.message;
         next.stage = line.stage;
+        next.opened = line.opened;
         if (this.now === line) this.now = next;
         this.step();
       },
@@ -190,8 +233,7 @@ export class Programs {
         if (line.message?.id === e.id) {
           dbg("a program no longer waits", line.stage);
           // in the chat already: its AI answers there, and nobody is told
-          line.message = null;
-          line.stage = "held";
+          line.clear();
           if (this.now === line) this.now = null;
         }
         line.wait(this.stateOf(line), true);
@@ -207,12 +249,19 @@ export class Programs {
 
   private stateOf(line: Line): ChatState {
     if (this.host.running()) return "running";
-    return line.message ? (line.stage === "held" ? "held" : "answering") : "ready";
+    if (!line.message) return "ready";
+    return line.stage === "held" || line.stage === "opening" ? line.stage : "answering";
+  }
+
+  /** The message of `line` is for a new chat that is not open yet, or in which the user wrote meanwhile. */
+  private opensFirst(line: Line): boolean {
+    return !!line.message?.newChat && !(line.opened && this.host.empty());
   }
 
   private accept(line: Line, message: ProgramMessage): void {
+    line.clear();
     line.message = message;
-    line.stage = "held";
+    this.noNewChat = null;
     dbg("a program asks", message.from, message.text.length);
     if (this.inRow < this.host.most()) return;
     this.paused = message.from;
@@ -222,13 +271,49 @@ export class Programs {
     );
   }
 
-  /** Sends the message of `line`. */
-  private async go(line: Line): Promise<void> {
-    const m = line.message;
+  /** Opens the new chat for the message of `line`; false where it does not go on from there. */
+  private async openFor(line: Line, m: ProgramMessage): Promise<boolean> {
+    line.stage = "opening";
+    // before anything is pressed: a page loaded anew on the way gets the message again only where the server knows why
+    this.tell();
+    this.host.render();
+    const how = await this.host.newChat(m.opened === true, () => this.now?.message?.id === m.id).catch((e: unknown) => {
+      problem("No new chat could be opened for a message of a program.", e);
+      return "failed" as const;
+    });
+    // nobody waits any more, or it was turned off; a new port may have taken over the message (connect)
+    const now = this.now;
+    if (!now || now.message?.id !== m.id) return false;
+    m.opened = false;
+    if (how === "open") {
+      now.opened = true;
+      return true;
+    }
+    if (how === "held") now.stage = "held";
+    else this.noChat(m.from, how);
+    return false;
+  }
+
+  private noChat(from: string, why: keyof typeof NO_NEW_CHAT): void {
+    problem(`No new chat was opened for ${from} (${why}): its message was not sent.`);
+    this.over({ error: `Not sent: ${NO_NEW_CHAT[why].told()} Ask again without "new_chat" only if the message may go into the conversation there is.` });
+    this.noNewChat = { from, why };
+  }
+
+  /** Sends the message of `line`, in a new chat where it is to be the first of one. */
+  private async go(waiting: Line): Promise<void> {
+    const m = waiting.message;
     if (!m) return;
+    if (this.opensFirst(waiting) && !(await this.openFor(waiting, m))) {
+      this.step();
+      this.host.render();
+      return;
+    }
+    const line = this.now;
+    if (!line) return;
     line.stage = "sending";
     this.aliveAt = Date.now();
-    const how = await this.host.send(`[${m.from}] ${m.text}`).catch((e: unknown) => {
+    const how = await this.host.send(`[${m.from}] ${m.text}`, m.newChat === true).catch((e: unknown) => {
       problem("A message of a program could not be sent.", e);
       return "failed" as const;
     });
@@ -241,6 +326,7 @@ export class Programs {
     if (!now || now.message?.id !== m.id) return this.step();
     if (how === "sent") now.stage = "sent";
     else if (how === "held") now.stage = "held";
+    else if (how === "notEmpty") this.noChat(m.from, "failed");
     else this.over({ error: "The message could not be put into the chat or sent there: the page did not take it." });
     this.step();
     this.host.render();
@@ -298,6 +384,19 @@ export class Programs {
           },
         ],
       };
+    if (this.noNewChat) {
+      const { showNewChat } = this.host;
+      const { from, why } = this.noNewChat;
+      const close = {
+        label: t("learnClose"),
+        run: () => {
+          this.noNewChat = null;
+          this.host.render();
+        },
+      };
+      return { text: t(NO_NEW_CHAT[why].seen, { name: from }), tone: "warn", actions: [...(showNewChat ? [{ label: t("programsShowNewChat"), run: showNewChat }] : []), close] };
+    }
+    if (this.now?.stage === "opening") return { text: t("programsOpening", { name: this.asking ?? "" }), tone: "busy" };
     if (this.now?.stage === "held") return { text: t("programsHeld", { name: this.asking ?? "" }), tone: "busy" };
     return this.now ? { text: t("programsAsks", { name: this.asking ?? "" }), tone: "busy" } : null;
   }

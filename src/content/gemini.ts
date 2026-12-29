@@ -10,7 +10,8 @@
 import { t } from "../shared/i18n.ts";
 import { instructionsEndLine, looksLikeCall, MARK, parseBlock, parseCalls, resultsEnd, summarizeResults, TOOLS_HEADING } from "../shared/protocol.ts";
 import { problem } from "../shared/report.ts";
-import { caretToStart, clearText, composedOrder, dbg, isShown, selectAllIn, sleep, type Finished, type Item, type Page, type Progress } from "./page.ts";
+import { untilEmpty, type NewChat } from "./new-chat.ts";
+import { caretToStart, clearText, composedOrder, dbg, isShown, selectAllIn, sleep, usable, type Finished, type Item, type Page, type Progress } from "./page.ts";
 import { textOf } from "./text.ts";
 import { Card, collapse } from "./ui.ts";
 import { EXPECT_IDLE_MS, SEND_TRY_MS, SEND_WAIT_MS } from "./waiting.ts";
@@ -28,6 +29,8 @@ const SEL = {
   query: "user-query",
   queryText: ".query-text",
   queryLine: ".query-text-line",
+  /** Signed out, a new chat asks first whether the one there may be cleared. */
+  confirmNewChat: "reset-chat-signed-out-dialog [data-test-id='confirm-button'] button",
 } as const;
 
 function editor(): HTMLElement | null {
@@ -136,6 +139,21 @@ function conversationId(path = location.pathname): string | null {
   const m = path.match(/^\/(?:u\/\d+\/)?(?:app|gem\/[^/]+)\/([0-9a-f]{8,})/i);
   return m ? m[1] : null;
 }
+
+/** The address of a new chat: of the same Gem in a Gem's chat, and with the same account. */
+function newChatPath(path = location.pathname): string {
+  const [, user = "", gem = "/app"] = path.match(/^(\/u\/\d+)?(\/gem\/[^/]+)?/) ?? [];
+  return user + gem;
+}
+
+/** The page's own link to a new chat (New chat in the side bar; for a Gem, its entry there), where it can be pressed. */
+function newChatLink(): HTMLElement | null {
+  const path = newChatPath();
+  return [...document.querySelectorAll<HTMLAnchorElement>("a[href]")].find((a) => a.origin === location.origin && a.pathname === path && a.target !== "_blank" && usable(a)) ?? null;
+}
+
+/** The link did nothing for this long: the address is opened instead. */
+const LINK_MS = 3000;
 
 // ---------------------------------------------------------------------------------------------------------
 // Writing into the input box. Gemini's box is a Quill editor: text typed through execCommand goes through the
@@ -323,6 +341,36 @@ export class GeminiPage implements Page {
 
   inputArea(): Element[] {
     return [editor(), document.querySelector(SEL.sendButton)].filter((e): e is Element => !!e);
+  }
+
+  empty(): boolean {
+    return editor() !== null && conversationId() === null && ![...queries(), ...responses()].some(isShown);
+  }
+
+  async newChat(opened: boolean, may: () => boolean): Promise<NewChat> {
+    let byAddress = opened || this.empty();
+    let confirmed = false;
+    const openAddress = () => {
+      byAddress = true;
+      location.assign(newChatPath() + location.search);
+    };
+    const start = Date.now();
+    if (!byAddress) {
+      if (!may()) return "held";
+      const link = newChatLink();
+      if (link) link.click();
+      else openAddress();
+    }
+    const open = await untilEmpty(() => {
+      if (this.empty()) return true;
+      const confirm = confirmed ? null : document.querySelector<HTMLElement>(SEL.confirmNewChat);
+      if (confirm) {
+        confirmed = true;
+        confirm.click();
+      } else if (!confirmed && !byAddress && Date.now() - start > LINK_MS) openAddress();
+      return false;
+    }, may);
+    return open ? "open" : may() ? "failed" : "held";
   }
 
   tick(active: boolean, busy: boolean): Finished | null {

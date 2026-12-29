@@ -32,6 +32,8 @@ export class Answerer {
   private closed = false;
   /** The server knows of this chat. */
   private known = false;
+  /** The page opens a new chat for a message. */
+  private opening = false;
 
   constructor(chat: string, site: string, server: AnswerServer, port: AnswerPort) {
     this.chat = chat;
@@ -42,9 +44,13 @@ export class Answerer {
 
   take(msg: AnswerRequest): void {
     if (this.closed) return;
-    if (msg.type === "state") void this.wait(msg);
-    else if (msg.type === "reply") this.replies = this.replies.then(() => this.reply(msg));
-    else {
+    if (msg.type === "state") {
+      this.opening = msg.state === "opening";
+      void this.wait(msg);
+    } else if (msg.type === "reply") {
+      this.opening = false;
+      this.replies = this.replies.then(() => this.reply(msg));
+    } else {
       clearInterval(this.pulse);
       this.pulse = msg.on ? setInterval(() => this.port.post({ type: "pulse" }), PULSE_MS) : undefined;
     }
@@ -55,6 +61,9 @@ export class Answerer {
     if (this.closed) return;
     this.closed = true;
     clearInterval(this.pulse);
+    // the way to a new chat may load the page anew: the server keeps the message for the page that comes, as long as
+    // this wait lasts and a little more
+    if (this.opening) return;
     this.waiting?.abort();
     if (!this.known) return;
     // the program hears of it by itself when this does not get there
@@ -69,7 +78,7 @@ export class Answerer {
     try {
       await this.replies;
       if (ctrl.signal.aborted) return;
-      const args = { chat: this.chat, site: this.site, title: msg.title, state: msg.state, wait_seconds: WAIT_SEC, ...(msg.workingOn ? { working_on: msg.workingOn } : {}) };
+      const args = { chat: this.chat, site: this.site, title: msg.title, state: msg.state, new_chat: true, wait_seconds: WAIT_SEC, ...(msg.workingOn ? { working_on: msg.workingOn } : {}) };
       this.known = true;
       event = eventOf(await this.server.call("wait_for_message", args, (WAIT_SEC + 15) * 1000, ctrl.signal));
       this.failures = 0;
@@ -99,8 +108,12 @@ export class Answerer {
 function eventOf(r: CallToolResult): AnswerEvent {
   const text = resultToText(r);
   if (r.isError) throw new Error(text);
-  const got = JSON.parse(text) as { message?: Partial<ProgramMessage>; cancelled?: unknown };
+  const got = JSON.parse(text) as { message?: { id?: unknown; from?: unknown; text?: unknown; new_chat?: unknown; opened?: unknown }; cancelled?: unknown };
   const m = got.message;
-  if (m && typeof m.id === "string" && typeof m.text === "string") return { type: "message", message: { id: m.id, from: typeof m.from === "string" ? m.from : "", text: m.text } };
+  if (m && typeof m.id === "string" && typeof m.text === "string") {
+    const message: ProgramMessage = { id: m.id, from: typeof m.from === "string" ? m.from : "", text: m.text };
+    if (m.new_chat === true) Object.assign(message, { newChat: true, opened: m.opened === true });
+    return { type: "message", message };
+  }
   return typeof got.cancelled === "string" ? { type: "cancelled", id: got.cancelled } : { type: "again" };
 }

@@ -4,9 +4,9 @@
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { CallToolRequestSchema, type CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 
-type Told = { chat: string; state?: string; title?: string; site?: string; working_on?: string; wait_seconds?: number; leaving?: boolean };
+type Told = { chat: string; state?: string; title?: string; site?: string; working_on?: string; new_chat?: boolean; wait_seconds?: number; leaving?: boolean };
 type Reply = { text: string; isError: boolean };
-type Waited = { message?: { id: string; from: string; text: string }; cancelled?: string };
+type Waited = { message?: { id: string; from: string; text: string; new_chat?: boolean; opened?: boolean }; cancelled?: string };
 
 export class Asking {
   /** The states the extension told, one after the other, each with the message it was at (two alike in a row once). */
@@ -17,13 +17,15 @@ export class Asking {
   waits = 0;
   private open: ((w: Waited) => void) | null = null;
   private next: Waited["message"] | null = null;
+  /** The message handed over last. */
+  private given: Waited["message"] | null = null;
   private readonly answers = new Map<string, (r: Reply) => void>();
   private count = 0;
 
-  /** A program's message, handed over at the next wait; resolves with the chat's answer. */
-  ask(text: string, from = "Claude Code"): Promise<Reply> {
+  /** A program's message, handed over at the next wait; resolves with the chat's answer. `newChat`: as the first of a new chat. */
+  ask(text: string, from = "Claude Code", newChat = false): Promise<Reply> {
     const id = `m${++this.count}`;
-    this.next = { id, from, text };
+    this.next = { id, from, text, ...(newChat ? { new_chat: true } : {}) };
     this.hand();
     return new Promise((r) => this.answers.set(id, r));
   }
@@ -38,12 +40,15 @@ export class Asking {
 
   private hand(): void {
     if (!this.open || !this.next || this.last?.working_on) return;
-    this.open({ message: this.next });
+    this.given = this.next;
     this.next = null;
+    this.open({ message: this.given });
   }
 
   private wait(t: Told, signal: AbortSignal): Promise<Waited> {
     this.waits++;
+    // the page was loaded anew while it opened a new chat: the new page gets the message again, once
+    if (this.last?.state === "opening" && this.last.working_on === this.given?.id && !t.working_on && this.given && this.answers.has(this.given.id) && !this.given.opened) this.next = { ...this.given, opened: true };
     this.last = t;
     const told = t.leaving ? "left" : `${t.state}${t.working_on ? ` ${t.working_on}` : ""}`;
     if (this.states.at(-1) !== told) this.states.push(told);
