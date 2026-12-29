@@ -112,21 +112,25 @@ describe("real Gemini, Korean, with approvals", { skip: !live && "set GMB_LIVE=1
     const answered = () =>
       page.evaluate((w) => [...document.querySelectorAll("model-response")].some((r) => (r as HTMLElement).innerText.includes(w) && !r.querySelector("code-block")), word);
     let clicks = 0;
-    for (let i = 0; i < 4 && !(await answered()); i++) {
-      const run = page.locator("gmb-card").last().getByRole("button", { name: "실행", exact: true });
-      const next = await Promise.race([
-        run.waitFor({ timeout: 120_000 }).then(() => "ask" as const),
-        page.waitForFunction((w) => [...document.querySelectorAll("model-response")].some((r) => (r as HTMLElement).innerText.includes(w)), word, { timeout: 120_000 }).then(() => "done" as const),
-      ]);
-      if (next === "done") break;
-      if (i === 0) await page.screenshot({ path: join(process.env.SHOTS ?? h.dir, "live-ko-ask.png") });
-      await run.click();
-      clicks++;
+    try {
+      for (let i = 0; i < 4 && !(await answered()); i++) {
+        const run = page.locator("gmb-card").last().getByRole("button", { name: "실행", exact: true });
+        const next = await Promise.race([
+          run.waitFor({ timeout: 120_000 }).then(() => "ask" as const),
+          page.waitForFunction((w) => [...document.querySelectorAll("model-response")].some((r) => (r as HTMLElement).innerText.includes(w)), word, { timeout: 120_000 }).then(() => "done" as const),
+        ]);
+        if (next === "done") break;
+        if (i === 0) await page.screenshot({ path: join(process.env.SHOTS ?? h.dir, "live-ko-ask.png") });
+        await run.click();
+        clicks++;
+      }
+      await page.waitForFunction((w) => [...document.querySelectorAll("model-response")].some((r) => (r as HTMLElement).innerText.includes(w) && !r.querySelector("code-block")), word, {
+        timeout: 120_000,
+      });
+    } finally {
+      await page.screenshot({ path: join(process.env.SHOTS ?? h.dir, "live-ko-done.png") });
+      console.log(`last reply: ${JSON.stringify((await page.locator("model-response").allInnerTexts()).at(-1) ?? "").slice(0, 600)}`);
     }
-    await page.waitForFunction((w) => [...document.querySelectorAll("model-response")].some((r) => (r as HTMLElement).innerText.includes(w) && !r.querySelector("code-block")), word, {
-      timeout: 120_000,
-    });
-    await page.screenshot({ path: join(process.env.SHOTS ?? h.dir, "live-ko-done.png") });
     assert.ok(clicks >= 1, "at least one call waited for 실행");
     const chips = await page.locator(".gmb-chip").allInnerTexts();
     assert.ok(chips.some((c) => c.includes("MCP Bridge 지침")), chips.join(" | "));
