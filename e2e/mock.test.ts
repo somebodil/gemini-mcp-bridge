@@ -659,7 +659,7 @@ describe("only the answer to a message this tab sent", () => {
     withMock(["Hello."], async ({ page }) => {
       const status = page.locator("gmb-status");
       await status.locator(".pill").click();
-      await status.getByRole("checkbox").click();
+      await status.getByRole("checkbox", { name: "Use tools in this chat" }).click();
       await say(page, "without tools");
       await waitSent(page, 1);
       assert.equal((await sent(page))[0], "without tools");

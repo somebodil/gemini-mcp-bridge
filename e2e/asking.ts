@@ -1,0 +1,78 @@
+// The endpoint for answers of a server (src/shared/answer.ts), played for the tests: a test asks as a program does
+// through local-mcp-bridge-server, and sees what the extension says of the chat. One message at a time, no time limits.
+
+import { Server } from "@modelcontextprotocol/sdk/server/index.js";
+import { CallToolRequestSchema, type CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+
+type Told = { chat: string; state?: string; title?: string; site?: string; working_on?: string; wait_seconds?: number; leaving?: boolean };
+type Reply = { text: string; isError: boolean };
+type Waited = { message?: { id: string; from: string; text: string }; cancelled?: string };
+
+export class Asking {
+  /** The states the extension told, one after the other, each with the message it was at (two alike in a row once). */
+  readonly states: string[] = [];
+  /** The last wait that came. */
+  last: Told | null = null;
+  /** Waits so far. */
+  waits = 0;
+  private open: ((w: Waited) => void) | null = null;
+  private next: Waited["message"] | null = null;
+  private readonly answers = new Map<string, (r: Reply) => void>();
+  private count = 0;
+
+  /** A program's message, handed over at the next wait; resolves with the chat's answer. */
+  ask(text: string, from = "Claude Code"): Promise<Reply> {
+    const id = `m${++this.count}`;
+    this.next = { id, from, text };
+    this.hand();
+    return new Promise((r) => this.answers.set(id, r));
+  }
+
+  /** Nobody waits any more for the message asked last. */
+  cancel(): void {
+    const id = `m${this.count}`;
+    this.answers.delete(id);
+    if (this.next?.id === id) this.next = null;
+    else this.open?.({ cancelled: id });
+  }
+
+  private hand(): void {
+    if (!this.open || !this.next || this.last?.working_on) return;
+    this.open({ message: this.next });
+    this.next = null;
+  }
+
+  private wait(t: Told, signal: AbortSignal): Promise<Waited> {
+    this.waits++;
+    this.last = t;
+    const told = t.leaving ? "left" : `${t.state}${t.working_on ? ` ${t.working_on}` : ""}`;
+    if (this.states.at(-1) !== told) this.states.push(told);
+    this.open?.({});
+    if (t.leaving) return Promise.resolve({});
+    if (t.working_on && !this.answers.has(t.working_on)) return Promise.resolve({ cancelled: t.working_on });
+    return new Promise((resolve) => {
+      const done = (w: Waited) => {
+        if (this.open === done) this.open = null;
+        clearTimeout(timer);
+        resolve(w);
+      };
+      const timer = setTimeout(() => done({}), (t.wait_seconds ?? 20) * 1000);
+      signal.addEventListener("abort", () => done({}));
+      this.open = done;
+      this.hand();
+    });
+  }
+
+  /** The MCP server behind one request. */
+  server(): Server {
+    const s = new Server({ name: "test-server", version: "1.0.0" }, { capabilities: { tools: {} } });
+    s.setRequestHandler(CallToolRequestSchema, async (req, extra): Promise<CallToolResult> => {
+      const args = (req.params.arguments ?? {}) as unknown as Told & { id: string; text: string; is_error?: boolean };
+      if (req.params.name === "wait_for_message") return { content: [{ type: "text", text: JSON.stringify(await this.wait(args, extra.signal)) }] };
+      this.answers.get(args.id)?.({ text: args.text, isError: args.is_error === true });
+      this.answers.delete(args.id);
+      return { content: [{ type: "text", text: "Passed on." }] };
+    });
+    return s;
+  }
+}

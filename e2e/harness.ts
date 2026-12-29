@@ -6,6 +6,7 @@ import { join, resolve } from "node:path";
 import { chromium, type BrowserContext, type Page, type Worker } from "playwright";
 import type { Settings } from "../src/shared/config.ts";
 import { DEFAULT_SETTINGS } from "../src/shared/config.ts";
+import type { Asking } from "./asking.ts";
 import { startTestServer, TOOLS, type TestServer } from "./test-server.ts";
 
 /** The test build (npm run e2e makes it): it may go into a tab without a click on the toolbar. */
@@ -36,11 +37,11 @@ export interface Harness {
   close(): Promise<void>;
 }
 
-export async function startHarness(opts: { headless?: boolean; locale?: string; serverName?: string; work?: string; note?: string } = {}): Promise<Harness> {
+export async function startHarness(opts: { headless?: boolean; locale?: string; serverName?: string; work?: string; note?: string; asking?: Asking } = {}): Promise<Harness> {
   const dir = mkdtempSync(join(tmpdir(), "gmb-e2e-"));
   const work = opts.work === undefined ? undefined : join(dir, opts.work);
   if (work) mkdirSync(work, { recursive: true });
-  const server = await startTestServer({ token: TOKEN, name: opts.serverName, home: dir, work, note: opts.note });
+  const server = await startTestServer({ token: TOKEN, name: opts.serverName, home: dir, work, note: opts.note, asking: opts.asking });
   const url = server.url;
   const profile = mkdtempSync(join(tmpdir(), "gmb-profile-"));
   const context = await chromium.launchPersistentContext(profile, {

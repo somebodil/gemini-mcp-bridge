@@ -12,6 +12,8 @@ import { join, resolve } from "node:path";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { CallToolRequestSchema, ListToolsRequestSchema, type CallToolResult, type Tool } from "@modelcontextprotocol/sdk/types.js";
+import { ANSWER_CAPABILITY } from "../src/shared/answer.ts";
+import type { Asking } from "./asking.ts";
 
 const obj = (properties: Record<string, object>, required: string[]) => ({ type: "object" as const, properties, required });
 
@@ -80,10 +82,10 @@ interface Kept {
   running: { now: number; most: number };
 }
 
-function mcp(rec: Kept, name: string, folders: Folders): Server {
+function mcp(rec: Kept, name: string, folders: Folders, answers: boolean): Server {
   const { work, note } = folders;
   const instructions = ["A server for tests.", ...(work ? [`Working folder: ${work}. Relative paths in the tools start there; ~ is the home folder.`] : []), ...(note ? [note] : [])].join("\n");
-  const s = new Server({ name, version: "1.0.0" }, { capabilities: { tools: {} }, instructions });
+  const s = new Server({ name, version: "1.0.0" }, { capabilities: { tools: {}, ...(answers ? { experimental: { [ANSWER_CAPABILITY]: { path: "/answer" } } } : {}) }, instructions });
   s.setRequestHandler(ListToolsRequestSchema, () => ({ tools: TOOLS }));
   s.setRequestHandler(CallToolRequestSchema, async (req) => {
     const args = req.params.arguments ?? {};
@@ -117,9 +119,9 @@ export interface TestServer {
   close(): void;
 }
 
-/** `name`: the server's name in its answer to initialize (the extension sends the performance log only to
+/** `asking`: it takes the answers of a chat to programs (as a server before that does not, without it). `name`: the server's name in its answer to initialize (the extension sends the performance log only to
  * local-mcp-bridge-server). */
-export async function startTestServer(opts: { token?: string; sessions?: boolean; name?: string } & Folders = {}): Promise<TestServer> {
+export async function startTestServer(opts: { token?: string; sessions?: boolean; name?: string; asking?: Asking } & Folders = {}): Promise<TestServer> {
   const folders: Folders = { home: opts.home, work: opts.work, note: opts.note };
   const sessions = new Map<string, StreamableHTTPServerTransport>();
   const calls: string[] = [];
@@ -140,7 +142,8 @@ export async function startTestServer(opts: { token?: string; sessions?: boolean
       if (req.method === "DELETE") methods.push("DELETE");
       for (const m of Array.isArray(body) ? body : [body]) if (m && typeof (m as { method?: unknown }).method === "string") methods.push((m as { method: string }).method);
       if (!opts.sessions) {
-        const server = mcp(rec, name, folders);
+        if (req.url === "/answer" && !opts.asking) return void res.writeHead(404).end("Not found");
+        const server = req.url === "/answer" && opts.asking ? opts.asking.server() : mcp(rec, name, folders, !!opts.asking);
         const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
         res.on("close", () => void transport.close());
         await server.connect(transport);
@@ -154,7 +157,7 @@ export async function startTestServer(opts: { token?: string; sessions?: boolean
           sessionIdGenerator: () => randomUUID(),
           onsessioninitialized: (id) => void sessions.set(id, t),
         });
-        await mcp(rec, name, folders).connect(t);
+        await mcp(rec, name, folders, false).connect(t);
         transport = t;
       }
       await transport.handleRequest(req, res, body);

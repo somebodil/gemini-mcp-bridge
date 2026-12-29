@@ -16,6 +16,8 @@ export interface Item {
 export interface Finished {
   /** Its calls, block by block, each card made live (no tick turns it into "earlier" again). */
   items(): Item[];
+  /** The reply's text for a program that asked (textOf), or null where the page does not tell which part is the reply. */
+  text(): string | null;
   /** False once the reply left the page (another conversation was opened): its results go nowhere. */
   present(): boolean;
   /** Hash of the instructions the message carried: they reached the conversation. */
@@ -45,6 +47,10 @@ export interface Page {
   editorText(): string;
   insertAtStart(text: string): boolean;
   replaceText(text: string): boolean;
+  /** Empties the input box. */
+  clear(): void;
+  /** The page shows that it writes a reply. */
+  writing(): boolean;
   /** Sends what is in the input box; true when it went (the box emptied or the page started writing). */
   submit(): Promise<boolean>;
   /** The user pressed the page's stop button. */
@@ -345,7 +351,28 @@ export function valueOf(ed: HTMLElement): string {
   return ed.innerText.replace(/\u00a0/g, " ").trim();
 }
 
-export const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+/** The sleeps under way, each with when it is over. */
+const sleeping = new Set<{ due: number; wake: () => void }>();
+
+export const sleep = (ms: number) =>
+  new Promise<void>((resolve) => {
+    const s = {
+      due: Date.now() + ms,
+      wake: () => {
+        clearTimeout(timer);
+        sleeping.delete(s);
+        resolve();
+      },
+    };
+    const timer = setTimeout(s.wake, ms);
+    sleeping.add(s);
+  });
+
+/** Ends the sleeps that are over: Chrome runs the timers of a tab long out of sight once a minute only (programs.ts). */
+export function wakeSleeps(): void {
+  const now = Date.now();
+  for (const s of [...sleeping]) if (s.due <= now) s.wake();
+}
 
 /** An element named for the status line and the logs, not too long. */
 export const short = (el: Element | null) => (el ? describe(el).slice(0, 80) : "");
@@ -354,6 +381,15 @@ export const short = (el: Element | null) => (el ? describe(el).slice(0, 80) : "
 export function selectAllIn(ed: HTMLElement): void {
   if (ed instanceof HTMLTextAreaElement || ed instanceof HTMLInputElement) ed.select();
   else select((r) => r.selectNodeContents(ed));
+}
+
+/** Takes the text out of the input box `ed`, the way deleting it does. */
+export function clearText(ed: HTMLElement): void {
+  ed.focus();
+  selectAllIn(ed);
+  // an editor that keeps its own text takes it from beforeinput (typeText)
+  if (ed.isContentEditable && !ed.dispatchEvent(new InputEvent("beforeinput", { inputType: "deleteContentBackward", bubbles: true, cancelable: true, composed: true }))) return;
+  document.execCommand("delete");
 }
 
 /** Puts the caret at the start of the input box `ed`. */

@@ -3,8 +3,10 @@
 //  2. waits until the reply to that message is finished, reads the tool calls in it and runs them (asking
 //     first unless the tool may run by itself),
 //  3. sends the results back as the next message, and goes on until the reply has no call.
+// Where the user lets programs on the computer write (programs.ts), their messages go the same way, and the last reply
+// goes back to them.
 
-import type { BridgeState, CallReply, ExposedTool, Request } from "../shared/config.ts";
+import { DEFAULT_SETTINGS, type BridgeState, type CallReply, type ExposedTool, type Request } from "../shared/config.ts";
 import { t } from "../shared/i18n.ts";
 import {
   buildInstructions,
@@ -24,7 +26,8 @@ import { checkLayout, Learner, outlineItems, withPicked, type RoleResult } from 
 import { Overlay } from "./overlay.ts";
 import { Picker } from "./picker.ts";
 import { callOverPort, notRun } from "./port.ts";
-import { dbg, deepTarget, editableOf, fromOurs, inputAreaRects, pageStructure, plainEnter, short, sleep, type Finished, type Page } from "./page.ts";
+import { dbg, deepTarget, editableOf, fromOurs, inputAreaRects, pageStructure, plainEnter, short, sleep, wakeSleeps, type Finished, type Page } from "./page.ts";
+import { Programs } from "./programs.ts";
 import { measure, perfRunning, startPerf, stopPerf, timed } from "./perf.ts";
 import { installPageStyle, pageIsDark, Pill, removePageStyle, setTheme, type FlowView, type LearnBox, type Notice, type Row } from "./ui.ts";
 
@@ -54,6 +57,13 @@ const TICK_MS = 400;
 const STATE_MAX_AGE_MS = 30_000;
 /** A held send waits at most this long for a fresh tool list, then goes with the one it has. */
 const FRESH_WAIT_MS = 1500;
+/** The user pressed a key or the mouse on the page this short ago: they are about to write, and no program's message goes in. */
+const USER_AT_WORK_MS = 3000;
+/** Where programs may write and no server that takes answers is known, the servers are asked again this often. */
+const SERVERS_AGAIN_MS = 30_000;
+
+/** What the user does on a page before they write. */
+const USER_EVENTS = ["keydown", "pointerdown", "paste", "drop"] as const;
 
 /** Starts the bridge on the page; returns the function that stops it. */
 export function startBridge(page: Page): () => void {
@@ -92,6 +102,9 @@ export function startBridge(page: Page): () => void {
   let copiedOk = false;
   /** The exchange whose stall the console was told of. */
   let stuckSaid: Flow | null = null;
+  /** When the user last did something on the page, and when a tick last ran. */
+  let userAt = 0;
+  let tickedAt = 0;
   /** The error of each server the console was told of last. */
   const serverErrors = new Map<string, string>();
 
@@ -127,7 +140,37 @@ export function startBridge(page: Page): () => void {
     },
     onPick: (role) => startPicking(role),
     onPickCancel: () => stopPicking(),
+    onPrograms: (on) => void letPrograms(on),
   });
+
+  /** The servers known to take answers: one that is stopped for a while still counts. */
+  const answering = new Set<string>();
+  const programs = new Programs({
+    servers: () => state?.servers.filter((s) => s.status !== "off" && (s.answers || answering.has(s.id))).map((s) => s.id) ?? null,
+    active: () => active() && canOpen(),
+    free: () =>
+      !learner && !picker && !holding && !run && page.progress() === null && !page.writing() && notice?.kind !== "inBox" && page.inputArea().length > 0 && page.editorText() === "" && Date.now() - userAt > USER_AT_WORK_MS,
+    running: () => run !== null,
+    busy: () => run !== null || holding || page.progress() !== null || page.writing() || pendingResults !== null || notice?.kind === "inBox",
+    send: (text) => sendForProgram(text),
+    most: () => state?.behavior.maxProgramMessages ?? DEFAULT_SETTINGS.maxProgramMessages,
+    render: () => render(),
+    pulse: () => {
+      wakeSleeps();
+      if (Date.now() - tickedAt >= TICK_MS) tick();
+    },
+  });
+
+  /** The reply is known to be one on this page: gemini.google.com, or a page that was learned. */
+  function canOpen(): boolean {
+    return page.kind !== "generic" || !!layout?.reply;
+  }
+
+  async function letPrograms(on: boolean): Promise<void> {
+    if (on && !canOpen()) return;
+    const ok = await send<boolean>({ type: "programs", on });
+    programs.let(on && ok === true);
+  }
 
   // -------------------------------------------------------------------------------------------------------
   // The extension's own life: after an update or a reload of the extension, this script is cut off and stops
@@ -156,6 +199,7 @@ export function startBridge(page: Page): () => void {
     else if (s) {
       state = s;
       stateAt = Date.now();
+      for (const x of s.servers) if (x.answers) answering.add(x.id);
       dbg(force ? "state listed anew" : "state", s.tools.length);
       syncPerf();
       tellServerErrors(s);
@@ -286,6 +330,7 @@ export function startBridge(page: Page): () => void {
     dbg("user send", e.type, { active: active(), tools: state?.tools.length });
     if (!active()) return;
     userStopped = false;
+    programs.userDid();
     if (passNext || (!pendingResults && (!state || state.tools.length === 0))) {
       // after a send of the extension's that did not go, the text is in the box as it was to go: the page sends it
       passNext = false;
@@ -402,6 +447,7 @@ export function startBridge(page: Page): () => void {
       page.noteStop();
       userStopped = true;
       if (flow) flow = { stage: "stopped", at: Date.now() };
+      programs.over({ error: "The user stopped the answer." });
       return;
     }
     if (page.isSendClick(e)) onUserSend(e);
@@ -412,6 +458,7 @@ export function startBridge(page: Page): () => void {
 
   function tick(): void {
     if (!alive()) return;
+    tickedAt = Date.now();
     if (page.address() !== lastAddress) onNavigate(lastAddress);
     else if (navCheck) {
       if (Date.now() > navCheck.until) navCheck = null;
@@ -424,6 +471,9 @@ export function startBridge(page: Page): () => void {
     measure("tick.theme", () => setTheme(pageIsDark()));
     const finished = measure("tick.page", () => page.tick(active() && !learner, run !== null));
     if (flow?.stage === "sent" && page.progress()?.writing) flow.wroteAt = Date.now();
+    if (programs.open && !answering.size && Date.now() - stateAt > SERVERS_AGAIN_MS) void refreshState();
+    // after a reply was taken, what it leads to is known only below
+    if (!finished) programs.step();
     if (flowText() !== lastFlowText) render();
     if (!finished) return;
     // the answer came: the instructions reached this conversation
@@ -453,6 +503,7 @@ export function startBridge(page: Page): () => void {
     passNext = false;
     flow = null;
     page.otherConversation();
+    programs.left();
     sessionStorage.removeItem(offKey("new"));
     render();
   }
@@ -463,6 +514,7 @@ export function startBridge(page: Page): () => void {
   async function handleReply(f: Finished): Promise<void> {
     if (!active() || userStopped) {
       if (flow?.stage !== "stopped") flow = null;
+      programs.over({ error: "The user stopped the answer." });
       render();
       return;
     }
@@ -474,11 +526,17 @@ export function startBridge(page: Page): () => void {
     );
     if (!items.length) {
       flow = { stage: "done", at: Date.now() };
+      if (programs.asking !== null) {
+        const text = f.text();
+        programs.over(text === null ? { error: "The answer is in the chat, but the extension could not tell which part of the page it is: the user can read it there, and learn the page again." } : { text });
+      }
       render();
       return;
     }
     const ctrl = new AbortController();
     run = ctrl;
+    // told before a call runs: a program the call starts must not ask this chat, which waits for it
+    programs.step();
     try {
       await freshState();
       // the calls of every block in reply order, the blocks that could not be read in their places
@@ -634,10 +692,55 @@ export function startBridge(page: Page): () => void {
     render();
   }
 
+  /** Sends a program's message as the user's would go, with the instructions in front where the conversation has none. */
+  async function sendForProgram(text: string): Promise<"sent" | "held" | "failed"> {
+    holding = true;
+    try {
+      const front = await textInFront();
+      if (!active()) return "failed";
+      // the user began to write while the tools were listed
+      if (page.editorText() !== "" || page.writing() || Date.now() - userAt <= USER_AT_WORK_MS) return "held";
+      page.replaceText([...front.parts, text].join("\n\n"));
+      const end = letters(text).slice(-40);
+      const inBox = () => letters(page.editorText()).endsWith(end);
+      if (!inBox()) await sleep(200);
+      if (!inBox()) {
+        problem("The message of a program did not go into the input box: the page's editor did not take the text.");
+        page.clear();
+        return "failed";
+      }
+      userStopped = false;
+      page.expect(page.editorText(), front.given);
+      if (!(await page.submit())) {
+        if (!alive()) return "failed";
+        page.unexpect();
+        page.clear();
+        problem("The message of a program did not go out: the page's send button or key did not take it.");
+        return "failed";
+      }
+      lastGiven = front.given ?? lastGiven;
+      if (front.results) {
+        pendingResults = null;
+        if (notice?.kind === "results") notice = null;
+      }
+      flow = { stage: "sent", at: Date.now(), with: front.along, wroteAt: 0 };
+      return "sent";
+    } finally {
+      holding = false;
+    }
+  }
+
   // -------------------------------------------------------------------------------------------------------
-  // The status line: where the last exchange stands
+  // The status line: where the last exchange stands, and what programs wait for
 
   function flowView(): FlowView | null {
+    const theirs = active() ? programs.view() : null;
+    const line = exchangeView();
+    if (!line || !theirs) return line ?? theirs;
+    return { ...line, notes: [...(line.notes ?? []), theirs.text], actions: [...(line.actions ?? []), ...(theirs.actions ?? [])] };
+  }
+
+  function exchangeView(): FlowView | null {
     const f = flow;
     if (!f || !active() || learner) return null;
     const now = Date.now();
@@ -809,6 +912,7 @@ export function startBridge(page: Page): () => void {
       site: page.kind === "generic" ? { learned: layout?.at ?? null } : null,
       learn: learnBox(),
       flow: flowNow,
+      programs: { on: programs.open, can: !canOpen() ? "learn" : state?.servers.some((s) => s.answers || answering.has(s.id)) ? "yes" : "server" },
       avoid: () => inputAreaRects(learner?.inputArea() ?? page.inputArea()),
     });
   }
@@ -838,7 +942,9 @@ export function startBridge(page: Page): () => void {
     stopped = true;
     // its last lines (turned off in the tab, the page left; turned off in the options, they are not kept)
     stopPerf();
+    programs.close("The extension was turned off in that tab, or the page was left.");
     clearInterval(timer);
+    for (const type of USER_EVENTS) window.removeEventListener(type, onUser, true);
     window.removeEventListener("keydown", keyHandler, true);
     window.removeEventListener("click", clickHandler, true);
     document.removeEventListener("visibilitychange", onVisible);
@@ -859,16 +965,25 @@ export function startBridge(page: Page): () => void {
     dbg("stopped");
   }
 
+  const onUser = (e: Event) => {
+    if (e.isTrusted && !fromOurs(e)) userAt = Date.now();
+  };
+
   installPageStyle();
   setTheme(pageIsDark());
   const keyHandler = timed("keydown", onKeyDown);
   const clickHandler = timed("click", onClick);
   window.addEventListener("keydown", keyHandler, true);
   window.addEventListener("click", clickHandler, true);
+  for (const type of USER_EVENTS) window.addEventListener(type, onUser, { capture: true, passive: true });
   chrome.storage.onChanged.addListener(onStorage);
   document.addEventListener("visibilitychange", onVisible);
   const timer = setInterval(timed("tick", tick), TICK_MS);
   void refreshState();
+  // the page was loaded anew in a tab where programs may write
+  void send<boolean>({ type: "programs" }).then((on) => {
+    if (on === true && !stopped) programs.let(true);
+  });
   if (page.kind === "generic")
     void loadLayout().then((l) => {
       setLayout(l);

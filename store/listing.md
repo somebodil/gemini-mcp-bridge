@@ -77,7 +77,7 @@ Gemini MCP Bridge는 웹의 Gemini(gemini.google.com, Gemini Enterprise, 다른 
 
 ## Privacy practices
 
-**Single purpose:** Let Gemini on the web (in the tabs where the user turns the extension on) call tools of MCP servers that run on the user's own computer, and return the results into the conversation.
+**Single purpose:** Let Gemini on the web (in the tabs where the user turns the extension on) call tools of MCP servers that run on the user's own computer, and return the results into the conversation. In a tab where the user turns that on, programs on the same computer can also ask Gemini through that local server, and get its answer.
 
 **Permission justifications:**
 

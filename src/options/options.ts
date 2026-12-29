@@ -70,7 +70,7 @@ function checkbox(checked: boolean, onChange: (v: boolean) => void): HTMLInputEl
 }
 
 /** One behavior setting: a switch or a number, saved on change; a number shows the value it was saved as. */
-function settingRow(key: "autoSend" | "maxResultChars" | "callTimeoutSec", label: string): HTMLElement {
+function settingRow(key: "autoSend" | "maxResultChars" | "maxProgramMessages" | "callTimeoutSec", label: string): HTMLElement {
   if (key === "autoSend") {
     return h(
       "label",
@@ -272,6 +272,7 @@ function render(): void {
     settingRow("autoSend", t("optAutoSend")),
     settingRow("maxResultChars", t("optMaxChars")),
     settingRow("callTimeoutSec", t("optTimeout")),
+    settingRow("maxProgramMessages", t("optProgramMessages")),
     h("h2", {}, t("optLearned")),
     h("p", { class: "muted small" }, t("optLearnedHelp")),
     h("div", { id: "layouts" }),

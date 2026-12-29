@@ -31,6 +31,7 @@ export interface CallToolResult {
 interface InitializeResult {
   protocolVersion: string;
   serverInfo?: { name?: string; version?: string };
+  capabilities?: { experimental?: Record<string, unknown> };
   instructions?: string;
 }
 

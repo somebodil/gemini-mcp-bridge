@@ -1,0 +1,117 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { ANSWER_CAPABILITY, answerUrl, type AnswerEvent } from "../shared/answer.ts";
+import { Answerer, type AnswerServer } from "./answer.ts";
+import type { CallToolResult } from "./mcp-client.ts";
+
+describe("answerUrl", () => {
+  const caps = (path: unknown) => ({ experimental: { [ANSWER_CAPABILITY]: { path } } });
+
+  it("takes the path a server names, on its own host only", () => {
+    assert.equal(answerUrl("http://127.0.0.1:7341/mcp", caps("/answer")), "http://127.0.0.1:7341/answer");
+    // the token would go to another host
+    assert.equal(answerUrl("http://127.0.0.1:7341/mcp", caps("http://example.com/answer")), undefined);
+    assert.equal(answerUrl("http://127.0.0.1:7341/mcp", caps("//example.com/answer")), undefined);
+    assert.equal(answerUrl("http://127.0.0.1:7341/mcp", caps("http://127.0.0.1:7342/answer")), undefined);
+  });
+
+  it("is undefined for a server without it", () => {
+    assert.equal(answerUrl("http://127.0.0.1:7341/mcp", undefined), undefined);
+    assert.equal(answerUrl("http://127.0.0.1:7341/mcp", {}), undefined);
+    assert.equal(answerUrl("http://127.0.0.1:7341/mcp", caps(7)), undefined);
+  });
+});
+
+interface Call {
+  tool: string;
+  args: Record<string, unknown>;
+  signal?: AbortSignal;
+  answer(o: object | Error): void;
+}
+
+/** An Answerer whose server is the test: `calls` in order, `events` what the page got. */
+function played() {
+  const calls: Call[] = [];
+  const events: AnswerEvent[] = [];
+  const server: AnswerServer = {
+    call: (tool, args, _timeout, signal) =>
+      new Promise<CallToolResult>((resolve, reject) => {
+        signal?.addEventListener("abort", () => reject(new Error("aborted")));
+        calls.push({ tool, args, signal, answer: (o) => (o instanceof Error ? reject(o) : resolve({ content: [{ type: "text", text: JSON.stringify(o) }] })) });
+      }),
+  };
+  return { calls, events, a: new Answerer("ab12-7", "chat.example", server, { post: (e) => events.push(e) }) };
+}
+
+const soon = () => new Promise((r) => setTimeout(r, 5));
+
+describe("Answerer", () => {
+  it("waits as the page says, and hands over what comes", async () => {
+    const { calls, events, a } = played();
+    a.take({ type: "state", state: "ready", title: "A chat" });
+    await soon();
+    assert.deepEqual(calls[0].args, { chat: "ab12-7", site: "chat.example", title: "A chat", state: "ready", wait_seconds: 20 });
+    const message = { id: "1", from: "Claude Code", text: "hi" };
+    calls[0].answer({ message });
+    await soon();
+    assert.deepEqual(events, [{ type: "message", message }]);
+    a.take({ type: "state", state: "answering", title: "A chat", workingOn: "1" });
+    await soon();
+    assert.equal(calls[1].args.working_on, "1");
+    calls[1].answer({ cancelled: "1" });
+    await soon();
+    assert.deepEqual(events[1], { type: "cancelled", id: "1" });
+  });
+
+  it("a new state takes the place of the wait before, and what still came for that one is not used", async () => {
+    const { calls, events, a } = played();
+    a.take({ type: "state", state: "ready", title: "" });
+    await soon();
+    a.take({ type: "state", state: "running", title: "" });
+    await soon();
+    assert.equal(calls[0].signal?.aborted, true);
+    calls[1].answer({});
+    await soon();
+    assert.deepEqual(events, [{ type: "again" }]);
+  });
+
+  it("begins the next wait only when the answer is at the server", async () => {
+    const { calls, a } = played();
+    a.take({ type: "reply", id: "1", text: "42", isError: false });
+    a.take({ type: "state", state: "ready", title: "" });
+    await soon();
+    assert.deepEqual(calls.map((c) => c.tool), ["reply_to_message"]);
+    assert.deepEqual(calls[0].args, { chat: "ab12-7", id: "1", text: "42", is_error: false });
+    calls[0].answer({});
+    await soon();
+    assert.deepEqual(calls.map((c) => c.tool), ["reply_to_message", "wait_for_message"]);
+  });
+
+  it("asks the page to wait again some time after a wait that failed", async () => {
+    const { calls, events, a } = played();
+    a.take({ type: "state", state: "ready", title: "" });
+    await soon();
+    const at = Date.now();
+    calls[0].answer(new Error("no server"));
+    while (!events.length) await soon();
+    assert.deepEqual(events, [{ type: "again", error: "no server" }]);
+    assert.ok(Date.now() - at >= 900);
+  });
+
+  it("tells the server that the chat is gone, after the last answer; a chat the server never heard of needs no word", async () => {
+    const { calls, a } = played();
+    a.take({ type: "state", state: "answering", title: "", workingOn: "1" });
+    await soon();
+    a.take({ type: "reply", id: "1", text: "turned off", isError: true });
+    a.close();
+    await soon();
+    assert.deepEqual(calls.map((c) => c.tool), ["wait_for_message", "reply_to_message"]);
+    calls[1].answer({});
+    await soon();
+    assert.deepEqual(calls[2].args, { chat: "ab12-7", leaving: true });
+    const other = played();
+    other.a.close();
+    await soon();
+    assert.equal(other.calls.length, 0);
+  });
+});

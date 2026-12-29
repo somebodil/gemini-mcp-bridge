@@ -72,6 +72,7 @@ The first start makes a config file with a random token and prints what the exte
 local-mcp-bridge-server <version>
   URL:    http://127.0.0.1:7341/mcp
   Token:  3q2-...
+  Ask:    http://127.0.0.1:7341/ask (for an AI agent on the command line that asks the chat: another MCP server with the same token)
   Config: /home/you/.config/local-mcp-bridge-server/config.json (new)
   Perf:   /home/you/.config/local-mcp-bridge-server/perf.log (when the extension's performance log is on)
   Folder: /home/you/myproject (the working folder: commands start here, and relative paths)
@@ -130,6 +131,27 @@ With 0.15.0 and later, `--hooks <file or folder>` names hooks for Gemini to keep
 With 0.13.0 and later, the server also names the files and folders of the working folder (at most 150, four levels deep), so that Gemini reads the ones it needs at once instead of listing folders first. The names are those of when the conversation started: a file made or deleted later is no reason for the extension to send anything (the tools did not change), and Gemini lists the folder when it needs to know.
 
 A conversation already going gets all this with your next message. When an instruction file changes, or the server is started again in another folder, a message soon after tells the AI: the extension asks the server again once its list is half a minute old, or at once with **Refresh** under the corner button.
+
+### Asked by an AI agent on the command line
+
+An AI agent on your computer (Claude Code, for example) can ask the chat in a tab and get its answer, with local-mcp-bridge-server 0.17.0 or later. It is off until you turn it on, tab by tab:
+
+1. Click the corner button and turn on **Let programs on this computer write here**. *Programs may write* then stands beside the corner button, for as long as it is on. A click on it ends it; so does turning the extension off in the tab, or closing the tab. It stays on when you reload the page. While it is on, Chrome does not take the tab out of memory by itself (Memory Saver).
+2. Add the server to the agent, once. For Claude Code, with the token the server printed:
+
+   ```bash
+   claude mcp add --transport http web-chat http://127.0.0.1:7341/ask --header "Authorization: Bearer <token>"
+   ```
+
+3. Ask the agent: *"Ask Gemini what it thinks of this plan."*
+
+- The message goes into the conversation as yours would, with the agent's name in front (`[Claude Code] ...`). It waits while you write or Gemini answers, and for three seconds after your last key or click on the page. Your own text is never changed or sent.
+- In an empty conversation it is the first message, with the instructions and the tool list in front.
+- When Gemini calls tools on the way, they run by your settings (*Auto*, *Ask*, *Off*), and the agent gets the last reply.
+- After 20 messages in a row with nothing from you in the chat (*Behavior* in the options), the next is refused, and the line above the corner button offers **Let it go on**.
+- On a page other than gemini.google.com, the page has to be learned first (below).
+
+More, also about its limits: [Asking the chat from the command line](https://github.com/somebodil/local-mcp-bridge-server#asking-the-chat-from-the-command-line).
 
 ### Other chat pages (Gemini Enterprise and others)
 
@@ -198,6 +220,7 @@ Read this before you use it: tools run by themselves unless you say otherwise.
 - **Calls run by themselves.** A tool runs as soon as Gemini asks for it, in every tab where you turned the extension on. On the options page, *Ask* makes one tool wait for your **Run** each time, and *Off* takes it away from Gemini.
 - **Gemini's text is not trustworthy.** A web page, a document or an email that Gemini reads can carry instructions of its own ("prompt injection"), and a call written on such instructions runs like any other. Set the tools that run commands or change files (`run_command`, `edit_file`, `write_file`) to **Ask** unless you watch closely, or start the server without them (`--no-shell`, `--no-files`).
 - **Your instruction files go to Google.** local-mcp-bridge-server gives `GEMINI.md` of your Gemini folder and of the working folder, and the names and descriptions of your skills, to the extension, which sends them with the instructions (see [Its own folder and instructions](#its-own-folder-and-instructions)). Keep in them only what you would paste into Gemini yourself, or start the server with `--no-instruction-files`.
+- **Programs write only where you let them.** With *Let programs on this computer write here* on in a tab, a program that has the server's token can write in that chat. What it writes can lead Gemini to call tools, which run by your settings: a program could have Gemini do what you do not let the program itself do. Turn it on only while you want it.
 - **Old conversations never run calls.** A reply is handled only if this tab saw Gemini write it. Opening an old chat, reloading the page or switching chats runs nothing.
 - **Local only.** The extension may reach only `127.0.0.1` and `localhost`.
 - **What Google sees.** The instructions, the tool list and every tool result become messages of your Gemini conversation. Google stores and uses them like everything else you type into Gemini. Do not let Gemini read files you would not paste into Gemini yourself.
@@ -210,6 +233,7 @@ Read this before you use it: tools run by themselves unless you say otherwise.
     - Send the results by itself, or leave them in the input box.
     - How many characters of output go into one message (20,000 by default).
     - The time limit of a call.
+    - How many messages of programs go into a chat in a row, till you do something there (20 by default).
 - **Learned pages:** the chat pages learned, each with when it was learned and which parts were found or picked by hand. Delete one to go back to guessing on it.
 - **Performance log** (off by default): to find out why a page is slow. In the tabs where the extension is on, it writes down
     - each click or key that took 100 ms or more to show its effect (what Chrome's *Interaction to Next Paint* measures), each frame of 150 ms or more, and how much of that time was the extension's own work;
@@ -225,6 +249,7 @@ Read this before you use it: tools run by themselves unless you say otherwise.
 - At most 10 calls of one reply run, one after the other, except calls in a row of tools that only read (their server says so) and run without asking: those run side by side. Their results go back in one message, in order. The instructions tell Gemini so; a call after the 10th gets an error back, and Gemini asks for it in its next reply.
 - A results message holds 20,000 characters by default (*Behavior* in the options), shared by its results. A longer result is cut in the middle: its start and its end stay, with a line that says how much is missing. The instructions tell Gemini so, and to ask for the missing part by itself: local-mcp-bridge-server saves the whole output of a long command to a file and names it in the result, and numbers the lines `read_file` shows.
 - Images, audio and other binary output of tools reach Gemini only as a short note (`[image: image/png, 120 KB, not shown]`).
+- A program's message does not wait for a file or picture you attached but did not send yet: the extension sees only the text in the input box, and the attachment would go along.
 - Only Chrome. Only the top frame of a page (not a chat inside an iframe).
 
 ## Privacy

@@ -21,6 +21,8 @@ interface Behavior {
   autoSend: boolean;
   /** Characters of tool output per results message. */
   maxResultChars: number;
+  /** Messages of programs (shared/answer.ts) that go into a chat one after the other, till the user does something there. */
+  maxProgramMessages: number;
 }
 
 export interface Settings extends Behavior {
@@ -41,6 +43,7 @@ export const DEFAULT_SETTINGS: Settings = {
   policies: {},
   autoSend: true,
   maxResultChars: 20000,
+  maxProgramMessages: 20,
   callTimeoutSec: 300,
   perfLog: false,
 };
@@ -84,6 +87,7 @@ export function normalizeSettings(got: Partial<Settings> | undefined): Settings 
     policies,
     autoSend: s.autoSend !== false,
     maxResultChars: num(s.maxResultChars, DEFAULT_SETTINGS.maxResultChars, 1000, 200000),
+    maxProgramMessages: num(s.maxProgramMessages, DEFAULT_SETTINGS.maxProgramMessages, 1, 1000),
     callTimeoutSec: num(s.callTimeoutSec, DEFAULT_SETTINGS.callTimeoutSec, 5, 3600),
     perfLog: s.perfLog === true,
   };
@@ -112,6 +116,8 @@ export interface ServerState {
   refused?: boolean;
   toolCount: number;
   serverName?: string;
+  /** It takes the answers of a chat to programs (shared/answer.ts). */
+  answers?: boolean;
 }
 
 export interface ExposedTool extends ToolInfo {
@@ -141,6 +147,8 @@ export type Request =
   | { type: "openOptions" }
   /** From the page script: turn the bridge off in its own tab. */
   | { type: "turnOff" }
+  /** From the page script: whether programs may write in its tab (answered with a boolean); with `on`, from now on or no more. */
+  | { type: "programs"; on?: boolean }
   /** From the page script: lines of the performance log. */
   | { type: "perf"; lines: string[] }
   /** From the options page: forget the lines of the performance log. */

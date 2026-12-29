@@ -292,6 +292,7 @@ interface PillHandlers {
   onCloseResults(): void;
   onPick(role: Role): void;
   onPickCancel(): void;
+  onPrograms(on: boolean): void;
 }
 
 const PILL_SHEET = sheet(`${BASE_CSS}
@@ -300,6 +301,11 @@ const PILL_SHEET = sheet(`${BASE_CSS}
 :host([data-left]) .panel, :host([data-left]) .notice, :host([data-left]) .flow { right: auto; left: 0; }
 .pill { display: flex; align-items: center; gap: 6px; padding: 6px 12px; border-radius: 999px; border: 1px solid var(--line);
   background: var(--bg); color: var(--fg); box-shadow: 0 1px 3px rgba(0,0,0,.2); touch-action: none; }
+.pills { display: flex; align-items: center; gap: 6px; }
+:host([data-left]) .pills { flex-direction: row-reverse; }
+.programs { display: flex; align-items: center; gap: 6px; padding: 6px 10px; border-radius: 999px; border: 1px solid var(--accent);
+  background: var(--bg); color: var(--fg); box-shadow: 0 1px 3px rgba(0,0,0,.2); font-size: 12px; white-space: nowrap; }
+.programs .x { color: var(--muted); }
 .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
 .dot.ok { background: var(--ok); } .dot.err { background: var(--err); } .dot.warn { background: var(--warn); }
 .panel { position: absolute; right: 0; bottom: 44px; width: 320px; max-width: calc(100vw - 32px); padding: 12px; border-radius: 12px;
@@ -360,6 +366,8 @@ interface PillView {
   site: { learned: number | null } | null;
   learn: LearnBox | null;
   flow: FlowView | null;
+  /** Programs on the computer may write in this tab, and whether that can be turned on ("learn": after learning the page; "server": with a server that has it). */
+  programs: { on: boolean; can: "yes" | "learn" | "server" };
   /** Where the page's input box and send button are: the boxes of the button move away from them (dodge). */
   avoid?: () => DOMRect[];
 }
@@ -377,7 +385,7 @@ export class Pill {
   readonly host: HTMLElement;
   private readonly root: ShadowRoot;
   private open = false;
-  private last: PillView = { state: null, chatOn: true, notice: null, site: null, learn: null, flow: null };
+  private last: PillView = { state: null, chatOn: true, notice: null, site: null, learn: null, flow: null, programs: { on: false, can: "server" } };
   private readonly handlers: PillHandlers;
   /** The button was dragged: the click that ends the drag does not open the panel. */
   private dragged = false;
@@ -467,7 +475,7 @@ export class Pill {
     const key = this.keyOf(view);
     if (key === this.drawn) return;
     this.drawn = key;
-    const { state, chatOn, notice, site, learn, flow } = view;
+    const { state, chatOn, notice, site, learn, flow, programs } = view;
     const live = state?.servers.filter((s) => s.status === "ok") ?? [];
     const failed = state?.servers.some((s) => s.status === "error") ?? false;
     let dot = "";
@@ -486,10 +494,11 @@ export class Pill {
       this.open = !this.open;
       this.render(this.last);
     });
-    const children: Node[] = [pill];
+    // always there while programs may write, with the way to end it
+    const children: Node[] = [programs.on ? h("div", { class: "pills" }, this.programsChip(), pill) : pill];
     if (learn && !this.open) children.push(this.learnBox(learn));
     else if (notice && !this.open) children.push(this.noticeBox(notice));
-    else if (this.open) children.push(this.panel(state, chatOn, site));
+    else if (this.open) children.push(this.panel(state, chatOn, site, programs));
     else if (flow) children.push(this.flowBox(flow));
     this.root.replaceChildren(...children);
     if (!this.open) this.dodge(view.avoid);
@@ -498,9 +507,9 @@ export class Pill {
   /** What render() shows of `v`, as text; of the boxes only the one shown. */
   private keyOf(v: PillView): string {
     const s = v.state;
-    const head = [this.open, s?.enabled, s?.tools.length, s?.servers.map((x) => x.status), v.chatOn, !!v.notice];
+    const head = [this.open, s?.enabled, s?.tools.length, s?.servers.map((x) => x.status), v.chatOn, !!v.notice, v.programs.on];
     const box = this.open
-      ? [s?.servers, v.site]
+      ? [s?.servers, v.site, v.programs]
       : v.learn
         ? v.learn
         : v.notice
@@ -531,6 +540,12 @@ export class Pill {
       if (!covers()) return;
       this.host.setAttribute(attr, place);
     }
+  }
+
+  private programsChip(): HTMLElement {
+    const b = h("button", { class: "programs", title: t("programsOffTitle") }, h("span", {}, `↔ ${t("programsOn")}`), h("span", { class: "x" }, "✕"));
+    onTrustedClick(b, () => this.handlers.onPrograms(false));
+    return b;
   }
 
   private noticeBox(n: Notice): HTMLElement {
@@ -653,8 +668,8 @@ export class Pill {
     return [help, el];
   }
 
-  private panel(state: BridgeState | null, chatOn: boolean, site: PillView["site"]): HTMLElement {
-    const panel = h("div", { class: "panel" }, ...(!state || !state.enabled ? [h("div", {}, t("bridgeOff"))] : this.serverParts(state, chatOn)));
+  private panel(state: BridgeState | null, chatOn: boolean, site: PillView["site"], programs: PillView["programs"]): HTMLElement {
+    const panel = h("div", { class: "panel" }, ...(!state || !state.enabled ? [h("div", {}, t("bridgeOff"))] : [...this.serverParts(state, chatOn), ...this.programsParts(programs)]));
     if (this.handlers.generic) panel.append(h("div", { class: "small muted" }, t("genericPage")));
     if (site) panel.append(...this.siteParts(site.learned));
     const copy = this.button(t("copyStructure"), () => {
@@ -701,6 +716,18 @@ export class Pill {
     if (state.servers.some((s) => s.refused)) parts.push(h("div", { class: "small err" }, t("badToken")));
     else if (!state.servers.some((s) => s.status === "ok")) parts.push(h("div", { class: "small muted" }, t("noServer")));
     return parts;
+  }
+
+  /** The switch that lets programs on the computer write in this tab, and why it cannot be turned on where it cannot. */
+  private programsParts({ on, can }: PillView["programs"]): HTMLElement[] {
+    const toggle = h("input", { type: "checkbox", "data-switch": "programs" });
+    toggle.checked = on;
+    toggle.disabled = !on && can !== "yes";
+    toggle.addEventListener("change", (e) => {
+      if (e.isTrusted) this.handlers.onPrograms(toggle.checked);
+      else toggle.checked = !toggle.checked;
+    });
+    return [h("label", {}, toggle, t("programsHere")), h("div", { class: "small muted" }, t(can === "yes" || on ? "programsHelp" : can === "learn" ? "programsLearn" : "programsServer"))];
   }
 
   /** On a page other than gemini.google.com: whether the extension learned it (`learned`: when), and the buttons to learn it. */

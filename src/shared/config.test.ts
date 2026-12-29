@@ -14,6 +14,7 @@ describe("normalizeSettings", () => {
     assert.equal(s.callTimeoutSec, 3600);
     assert.equal(normalizeSettings({ callTimeoutSec: Number.NaN }).callTimeoutSec, DEFAULT_SETTINGS.callTimeoutSec);
     assert.equal(normalizeSettings({ callTimeoutSec: 7.4 }).callTimeoutSec, 7);
+    assert.equal(normalizeSettings({ maxProgramMessages: 0 }).maxProgramMessages, 1);
     // a limit of rounds that older versions kept is dropped
     assert.equal("maxRounds" in normalizeSettings({ maxRounds: 2 } as Partial<typeof DEFAULT_SETTINGS>), false);
   });

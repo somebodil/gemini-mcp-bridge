@@ -1,12 +1,14 @@
 // The service worker: keeps the connections to the MCP servers, runs the calls the page asks for, and turns the
 // bridge on and off per tab. The page script cannot reach 127.0.0.1 itself: the page's own rules apply to it.
 
+import { ANSWER_PORT, answerUrl, type AnswerRequest } from "../shared/answer.ts";
 import type { BridgeState, CallReply, PerfServer, PortRequest, Request, ServerConfig, ServerState, Settings, TabRequest } from "../shared/config.ts";
 import { loadSettings, PERF_LINES_KEY, PERF_SERVER_KEY, updateSettings } from "../shared/config.ts";
 import { TEST_BUILD } from "../shared/dom.ts";
 import type { ToolInfo } from "../shared/protocol.ts";
 import { failed, problem, problemOnce } from "../shared/report.ts";
 import { alwaysAllow, exposeTools, noSuchTool, policyOf } from "../shared/tools.ts";
+import { Answerer, type AnswerServer } from "./answer.ts";
 import { McpClient, McpError, resultToText } from "./mcp-client.ts";
 
 interface Conn {
@@ -28,6 +30,7 @@ interface Conn {
 }
 
 const conns = new Map<string, Conn>();
+const headersFor = (s: ServerConfig): Record<string, string> => (s.token ? { authorization: `Bearer ${s.token}` } : {});
 const LIST_MAX_AGE_MS = 30_000;
 /** A call names a tool that is not in the lists: they are fetched again only when one is older than this (a page
  * that names made-up tools over and over must not make every server list its tools each time). */
@@ -56,7 +59,7 @@ async function sync(settings: Settings, refresh: boolean, retryFailed = true): P
       .map((cfg) => {
         let c = conns.get(cfg.id);
         if (!c) {
-          c = { config: cfg, client: new McpClient({ url: cfg.url, headers: cfg.token ? { authorization: `Bearer ${cfg.token}` } : {} }), tools: [], status: "connecting", listedAt: 0, triedAt: 0 };
+          c = { config: cfg, client: new McpClient({ url: cfg.url, headers: headersFor(cfg) }), tools: [], status: "connecting", listedAt: 0, triedAt: 0 };
           conns.set(cfg.id, c);
         }
         c.config = cfg;
@@ -146,10 +149,11 @@ async function getState(refresh: boolean, withHidden: boolean): Promise<BridgeSt
       ...(c?.refused ? { refused: true } : {}),
       toolCount: c?.tools.length ?? 0,
       serverName: c?.info?.serverInfo?.name,
+      ...(answerUrl(cfg.url, c?.info?.capabilities) ? { answers: true } : {}),
     };
   });
-  const { autoSend, maxResultChars } = settings;
-  return { enabled: settings.enabled, servers, tools: visible, hiddenTools: withHidden ? hidden : [], notes, behavior: { autoSend, maxResultChars }, perfLog: settings.perfLog };
+  const { autoSend, maxResultChars, maxProgramMessages } = settings;
+  return { enabled: settings.enabled, servers, tools: visible, hiddenTools: withHidden ? hidden : [], notes, behavior: { autoSend, maxResultChars, maxProgramMessages }, perfLog: settings.perfLog };
 }
 
 /**
@@ -287,7 +291,7 @@ async function postPerf(c: Conn, lines: string[]): Promise<PerfServer> {
   try {
     const res = await fetch(new URL("perf", c.config.url), {
       method: "POST",
-      headers: { ...(c.config.token ? { authorization: `Bearer ${c.config.token}` } : {}), "content-type": "text/plain; charset=utf-8" },
+      headers: { ...headersFor(c.config), "content-type": "text/plain; charset=utf-8" },
       body: `${lines.join("\n")}\n`,
       signal: AbortSignal.timeout(5000),
     });
@@ -299,6 +303,85 @@ async function postPerf(c: Conn, lines: string[]): Promise<PerfServer> {
   } catch (e) {
     return { ok: false, why: "error", error: e instanceof Error ? e.message : String(e) };
   }
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// Tabs where programs on the computer may write (shared/answer.ts): only where the user said so on the page, until
+// they take it back, the bridge goes off in the tab, or the tab is closed. Kept here and not on the page, where a
+// script of the page could say so itself.
+
+const PROGRAM_TABS_KEY = "programTabs";
+/** Names this browser session in the ids of its chats: two browsers may have tabs of the same number. */
+const BROWSER_KEY = "browserId";
+
+async function programTabs(): Promise<number[]> {
+  return ((await chrome.storage.session.get(PROGRAM_TABS_KEY))[PROGRAM_TABS_KEY] as number[] | undefined) ?? [];
+}
+
+async function letPrograms(tabId: number, on: boolean): Promise<void> {
+  const tabs = await programTabs();
+  if (tabs.includes(tabId) === on) return;
+  await chrome.storage.session.set({ [PROGRAM_TABS_KEY]: on ? [...tabs, tabId] : tabs.filter((t) => t !== tabId) });
+  // a tab Chrome throws out of memory comes back as another tab, where the bridge is off; a closed one has nothing to set
+  await chrome.tabs.update(tabId, { autoDiscardable: !on }).catch(() => undefined);
+}
+
+async function chatId(tabId: number): Promise<string> {
+  let browser = (await chrome.storage.session.get(BROWSER_KEY))[BROWSER_KEY] as string | undefined;
+  if (!browser) {
+    browser = crypto.randomUUID().slice(0, 4);
+    await chrome.storage.session.set({ [BROWSER_KEY]: browser });
+  }
+  return `${browser}-${tabId}`;
+}
+
+/** The endpoint for answers of the server `id`, with the settings as they are at each call. */
+function answerServer(id: string, tabId: number): AnswerServer {
+  let client: McpClient | undefined;
+  let made = "";
+  return {
+    async call(tool, args, timeoutMs, signal) {
+      const settings = await loadSettings();
+      const cfg = settings.enabled ? settings.servers.find((s) => s.id === id && s.enabled) : undefined;
+      if (!cfg) throw new Error("The server is turned off or gone from the settings.");
+      // why there is no answer still gets to the program after the user turned it off
+      if (tool === "wait_for_message" && args.leaving !== true && !(await programTabs()).includes(tabId)) throw new Error("Programs may not write in this tab.");
+      if (!client || made !== identity(cfg)) {
+        // a worker that started anew has no connection yet
+        if (!conns.get(id)?.info) await sync(settings, false);
+        const url = answerUrl(cfg.url, conns.get(id)?.info?.capabilities);
+        if (!url) throw new McpError("network", conns.get(id)?.error ?? "The server takes no answers for programs.");
+        client = new McpClient({ url, headers: headersFor(cfg) });
+        made = identity(cfg);
+      }
+      return client.callTool(tool, args, timeoutMs, signal);
+    },
+  };
+}
+
+function onAnswerPort(port: chrome.runtime.Port): void {
+  const tab = port.sender?.tab?.id;
+  if (tab === undefined) return port.disconnect();
+  let answerer: Answerer | undefined;
+  let gone = false;
+  const early: AnswerRequest[] = [];
+  port.onMessage.addListener((msg: AnswerRequest) => void (answerer ? answerer.take(msg) : early.push(msg)));
+  port.onDisconnect.addListener(() => {
+    gone = true;
+    answerer?.close();
+  });
+  void chatId(tab)
+    .then((chat) => {
+      if (gone) return;
+      const site = port.sender?.origin ? new URL(port.sender.origin).host : "";
+      answerer = new Answerer(chat, site, answerServer(port.name.slice(ANSWER_PORT.length), tab), {
+        post: (e) => {
+          if (!gone) port.postMessage(e);
+        },
+      });
+      for (const msg of early) answerer.take(msg);
+    })
+    .catch(failed("Could not wait for the messages of programs."));
 }
 
 // ---------------------------------------------------------------------------------------------------------
@@ -316,7 +399,10 @@ async function activeTabs(): Promise<Record<string, string>> {
 async function mark(tabId: number, origin: string | null): Promise<void> {
   const tabs = await activeTabs();
   if (origin) tabs[tabId] = origin;
-  else delete tabs[tabId];
+  else {
+    delete tabs[tabId];
+    await letPrograms(tabId, false);
+  }
   await chrome.storage.session.set({ [ACTIVE_KEY]: tabs });
   await chrome.action.setBadgeText({ tabId, text: origin ? "ON" : "" }).catch(() => undefined);
   if (origin) await chrome.action.setBadgeBackgroundColor({ tabId, color: "#188038" }).catch(() => undefined);
@@ -383,6 +469,7 @@ chrome.tabs.onUpdated.addListener((tabId, info) => {
   })().catch(failed("Could not start the bridge again after a tab loaded anew."));
 });
 chrome.tabs.onRemoved.addListener((tabId) => {
+  void letPrograms(tabId, false).catch(failed("Could not forget that programs may write in a closed tab."));
   void activeTabs().then((tabs) => {
     if (!(tabId in tabs)) return;
     delete tabs[tabId];
@@ -394,6 +481,15 @@ chrome.runtime.onMessage.addListener((msg: Request, sender, sendResponse) => {
   if (msg.type === "turnOff") {
     if (sender.tab?.id !== undefined) void turnOff(sender.tab.id).catch(failed("Could not turn the bridge off in the tab."));
     return false;
+  }
+  if (msg.type === "programs") {
+    const tab = sender.tab?.id;
+    if (tab === undefined) return false;
+    (msg.on === undefined ? programTabs().then((tabs) => tabs.includes(tab)) : letPrograms(tab, msg.on).then(() => msg.on)).then(sendResponse, (e: unknown) => {
+      problem("Could not keep whether programs may write in the tab.", e);
+      sendResponse(false);
+    });
+    return true;
   }
   if (msg.type === "getState") {
     getState(msg.refresh === true, msg.hidden === true).then(sendResponse, (e: unknown) => {
@@ -436,6 +532,7 @@ chrome.runtime.onMessage.addListener((msg: Request, sender, sendResponse) => {
 // A call goes over a port: the page pings it while the call runs (each message keeps this worker alive for long
 // calls), and closing the tab aborts the call.
 chrome.runtime.onConnect.addListener((port) => {
+  if (port.name.startsWith(ANSWER_PORT)) return onAnswerPort(port);
   if (port.name !== "call") return;
   const ctrl = new AbortController();
   port.onDisconnect.addListener(() => ctrl.abort());

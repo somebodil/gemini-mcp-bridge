@@ -10,7 +10,8 @@
 import { t } from "../shared/i18n.ts";
 import { instructionsEndLine, looksLikeCall, MARK, parseBlock, parseCalls, resultsEnd, summarizeResults, TOOLS_HEADING } from "../shared/protocol.ts";
 import { problem } from "../shared/report.ts";
-import { caretToStart, composedOrder, dbg, isShown, selectAllIn, sleep, type Finished, type Item, type Page, type Progress } from "./page.ts";
+import { caretToStart, clearText, composedOrder, dbg, isShown, selectAllIn, sleep, type Finished, type Item, type Page, type Progress } from "./page.ts";
+import { textOf } from "./text.ts";
 import { Card, collapse } from "./ui.ts";
 import { EXPECT_IDLE_MS, SEND_TRY_MS, SEND_WAIT_MS } from "./waiting.ts";
 
@@ -261,6 +262,12 @@ export class GeminiPage implements Page {
   insertAtStart = insertAtStart;
   replaceText = replaceText;
   submit = submit;
+  writing = isGenerating;
+
+  clear(): void {
+    const ed = editor();
+    if (ed) clearText(ed);
+  }
 
   isSendKey(e: KeyboardEvent): boolean {
     return isInEditor(e.target) && editorText() !== "";
@@ -356,7 +363,7 @@ export class GeminiPage implements Page {
     const given = this.expecting?.given;
     this.unexpect();
     dbg("reply finished", id);
-    return { items: () => this.itemsOf(reply, id), present: () => replyIds().has(id), given };
+    return { items: () => this.itemsOf(reply, id), text: () => textOf(reply.querySelector<HTMLElement>(SEL.responseContent) ?? reply), present: () => replyIds().has(id), given };
   }
 
   otherConversation(): void {

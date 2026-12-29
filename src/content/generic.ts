@@ -24,6 +24,7 @@ import { busyNow, contains, deepText, findAll, letters, matchesPattern, resolve,
 import {
   buttonOf,
   caretToStart,
+  clearText,
   codeText,
   composedOrder,
   composerRect,
@@ -51,6 +52,7 @@ import {
   type Progress,
 } from "./page.ts";
 import { timed } from "./perf.ts";
+import { textOf } from "./text.ts";
 import { EXPECT_IDLE_MS, SEND_TRY_MS, SEND_WAIT_MS, SIGN_MAX_MS, signHolds, UNPROVEN_SIGN_MS, waitedOut } from "./waiting.ts";
 import { Card } from "./ui.ts";
 
@@ -489,6 +491,15 @@ export class GenericPage implements Page {
     return typeText(ed, text);
   }
 
+  clear(): void {
+    const ed = this.editor();
+    if (ed) clearText(ed);
+  }
+
+  writing(): boolean {
+    return this.isGenerating();
+  }
+
   /**
    * Presses the send button next to the input box; without one, or when it did nothing, Enter in the box.
    * A page that still writes (the reply before, whose call ran meanwhile) is waited for first: it takes no
@@ -895,7 +906,7 @@ export class GenericPage implements Page {
         dbg("answer without calls");
         this.after = { e, since: now, until: now + LATE_CALL_MS, lookedAt: now };
         this.unexpect();
-        return { items: () => [], present: () => true, given: e.given };
+        return { items: () => [], text: () => (reply ? textOf(reply) : null), present: () => true, given: e.given };
       }
       // counted from the last sign of the answer (the page changed, or showed that it writes), not from the send
       if (waitedOut(now, e.at, this.latest.since, e.signAt)) {
@@ -921,6 +932,7 @@ export class GenericPage implements Page {
         }
         return items;
       },
+      text: () => (reply ? textOf(reply) : null),
       present: () => true,
       given: e.given,
     };
