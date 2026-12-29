@@ -39,6 +39,7 @@ interface Opts {
   lineNumbers?: boolean;
   srCopy?: boolean;
   jsonTree?: boolean;
+  unseen?: boolean;
   virtual?: number;
   pauseMs?: number;
   rawThenRender?: boolean;
@@ -425,6 +426,65 @@ describe("hostile chat pages, not learned", () => {
     const c = await open({ lineNumbers: true, textarea: true }, replies());
     try {
       await roundTrip(c, "Enter", { first: 0 });
+    } finally {
+      await c.page.close();
+    }
+  });
+
+  it("JSON shown as a tree, with its text twice in hidden blocks: each call runs once, also the same one again in the next reply", async () => {
+    const c = await open({ jsonTree: true }, [...replies(), ...replies()]);
+    try {
+      for (const [i, text] of ["What is in my folder?", "And now?"].entries()) {
+        await type(c.page, text);
+        await press(c.page, "Enter");
+        // the card stands where it is seen, not beside the hidden text
+        await c.page.locator("gmb-card").last().getByRole("button", { name: "Run", exact: true }).click({ timeout: 20_000 });
+        await waitSent(c.page, 2 * i + 2);
+        assert.match((await sent(c.page))[2 * i + 1], /^\[MCP Bridge · results\]\n#1 list_directory → ok/);
+        const end = Date.now() + 20_000;
+        while (c.logs.filter((l) => /answer without calls/.test(l)).length <= i && Date.now() < end) await new Promise((r) => setTimeout(r, 50));
+        assert.equal(h.calls.length, i + 1);
+      }
+      assert.equal((await sent(c.page)).length, 4);
+    } finally {
+      await c.page.close();
+    }
+  });
+
+  it("an old call folded away when a message goes out, and opened while its answer is awaited, does not run", async () => {
+    await h.setSettings(auto("list_directory"));
+    const c = await open({ jsonTree: true }, [...replies(), "Nothing to do. ".repeat(20)]);
+    try {
+      await roundTrip(c, "Enter", { first: 0 });
+      const fold = (display: string) =>
+        c.page.evaluate((d) => {
+          const pane = (window as unknown as MockWindow).__root.querySelector<HTMLElement>(".pane");
+          if (!pane) throw new Error("no tree");
+          pane.style.display = d;
+        }, display);
+      await fold("none");
+      await type(c.page, "Thanks.");
+      await press(c.page, "Enter");
+      await waitSent(c.page, 3);
+      await fold("");
+      const end = Date.now() + 30_000;
+      while (c.logs.filter((l) => /answer without calls/.test(l)).length < 2 && Date.now() < end) await new Promise((r) => setTimeout(r, 50));
+      assert.deepEqual(h.calls, ["list_directory"]);
+      assert.equal((await sent(c.page)).length, 3);
+    } finally {
+      await c.page.close();
+    }
+  });
+
+  it("a call that the page keeps hidden and shows nothing of does not run", async () => {
+    await h.setSettings(auto("list_directory"));
+    const c = await open({ unseen: true }, replies());
+    try {
+      await type(c.page, "What is in my folder?");
+      await press(c.page, "Enter");
+      await waitLog(c, /answer without calls/);
+      assert.deepEqual(h.calls, []);
+      assert.equal((await sent(c.page)).length, 1);
     } finally {
       await c.page.close();
     }

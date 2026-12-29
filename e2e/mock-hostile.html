@@ -13,8 +13,9 @@
       // A chat page made to trip the extension up, for the generic mode. Each behavior is an option of window.__opts:
       //   lineNumbers  code blocks as one row per line with a line number in it (not copied: user-select none), a
       //                language label and a Copy button inside the block; no <pre> or <code>
-      //   jsonTree     JSON with an object in it is shown as a tree; its text is there twice, in two hidden <pre> (as
-      //                Gemini shows JSON)
+      //   jsonTree     JSON with an object in it is shown as a tree; its text is there twice, in two hidden <pre>: as
+      //                it was written beside the tree, and indented in a part that is hidden whole (as Gemini shows JSON)
+      //   unseen       a code block of a reply is in the page, hidden, with only a word in its place
       //   srCopy       a visually hidden copy of each reply (an aria-live region) with all its text
       //   virtual: N   only the last N turns are in the page (the others are taken out, as virtual lists do)
       //   pauseMs: N   the reply stops for N ms before its code block
@@ -373,12 +374,33 @@
           const c = document.createElement("code");
           c.textContent = code;
           pre.append(c);
+          if (O.unseen) {
+            const box = document.createElement("div");
+            pre.style.display = "none";
+            box.append("Working on it", pre);
+            return box;
+          }
           if (!O.jsonTree || !/^\{.*\{/s.test(code)) return pre;
+          let json;
+          try {
+            json = JSON.parse(code);
+          } catch {
+            return pre; // still being written
+          }
           const box = document.createElement("div");
+          box.append("JSON Tree Code");
+          const pane = document.createElement("div");
+          pane.className = "pane";
           const tree = document.createElement("div");
           tree.textContent = code.replace(/[{}",]/g, " ");
           pre.style.display = "none";
-          box.append(tree, pre, pre.cloneNode(true));
+          pane.append(tree, pre);
+          const other = document.createElement("div");
+          other.style.display = "none";
+          const indented = document.createElement("pre");
+          indented.textContent = JSON.stringify(json, null, 4);
+          other.append(indented);
+          box.append(pane, other);
           return box;
         }
         const box = document.createElement("div");

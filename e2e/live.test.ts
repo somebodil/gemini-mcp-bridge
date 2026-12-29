@@ -6,7 +6,7 @@ import { randomBytes } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
-import type { Page } from "playwright";
+import type { Locator, Page } from "playwright";
 import { startHarness, type Harness } from "./harness.ts";
 
 const live = process.env.GMB_LIVE === "1";
@@ -22,6 +22,38 @@ function dismissSignIn(page: Page): void {
   page.on("close", () => clearInterval(timer));
 }
 
+/**
+ * Gemini's page in a tab with the bridge on, and its input box. The page comes without its input box now and then:
+ * it is opened again then, as a user would. `prepare` is told of each page before it loads.
+ */
+async function openGemini(h: Harness, prepare?: (page: Page) => Promise<void>, tries = 6): Promise<{ page: Page; editor: Locator }> {
+  const page = await h.context.newPage();
+  dismissSignIn(page);
+  await prepare?.(page);
+  await page.goto("https://gemini.google.com/app");
+  const editor = page.locator("rich-textarea .ql-editor");
+  try {
+    await editor.waitFor({ timeout: 12_000 });
+  } catch (e) {
+    await page.close();
+    if (tries <= 1) throw e;
+    return openGemini(h, prepare, tries - 1);
+  }
+  assert.equal(await h.toggle(page), true);
+  return { page, editor };
+}
+
+/** For openGemini: the generic mode, as on any page the extension does not know, and the extension's steps to `log`. */
+const asUnknown = (log: (line: string) => unknown) => async (page: Page) => {
+  page.on("console", (msg) => {
+    if (msg.text().startsWith("[gmb]")) log(msg.text());
+  });
+  await page.addInitScript(() => {
+    localStorage.setItem("gmb-generic", "1");
+    localStorage.setItem("gmb-debug", "1");
+  });
+};
+
 describe("real Gemini", { skip: !live && "set GMB_LIVE=1 to run against gemini.google.com" }, () => {
   let h: Harness;
   before(async () => {
@@ -35,12 +67,7 @@ describe("real Gemini", { skip: !live && "set GMB_LIVE=1 to run against gemini.g
     const word = `zebra-${randomBytes(3).toString("hex")}`;
     writeFileSync(join(h.dir, "note-for-gemini.txt"), `The magic word is ${word}.\n`);
     await h.setSettings({ policies: { list_directory: "auto", read_file: "auto" } });
-    const page = await h.context.newPage();
-    dismissSignIn(page);
-    await page.goto("https://gemini.google.com/app");
-    const editor = page.locator("rich-textarea .ql-editor");
-    await editor.waitFor({ timeout: 30_000 });
-    assert.equal(await h.toggle(page), true);
+    const { page, editor } = await openGemini(h);
     await page.locator("gmb-status").waitFor({ state: "attached" });
     // the pill shows the tools once the extension reached the server
     await page.waitForFunction(() => document.querySelector("gmb-status")?.shadowRoot?.textContent?.includes("4 tools"), null, { timeout: 15_000 });
@@ -76,12 +103,7 @@ describe("real Gemini, Korean, with approvals", { skip: !live && "set GMB_LIVE=1
   it("asks before each call and runs on 실행", { timeout: 240_000 }, async () => {
     const word = `고양이-${randomBytes(2).toString("hex")}`;
     writeFileSync(join(h.dir, "메모.txt"), `비밀 단어는 ${word} 입니다.\n`);
-    const page = await h.context.newPage();
-    dismissSignIn(page);
-    await page.goto("https://gemini.google.com/app");
-    const editor = page.locator("rich-textarea .ql-editor");
-    await editor.waitFor({ timeout: 30_000 });
-    assert.equal(await h.toggle(page), true);
+    const { page, editor } = await openGemini(h);
     await page.waitForFunction(() => document.querySelector("gmb-status")?.shadowRoot?.textContent?.includes("도구 4개"), null, { timeout: 15_000 });
     await editor.click();
     await page.keyboard.type(`내 컴퓨터의 ${h.dir} 폴더에 있는 txt 파일에 적힌 비밀 단어가 뭐야?`);
@@ -126,19 +148,7 @@ describe("real Gemini in generic mode", { skip: !live && "set GMB_LIVE=1 to run 
     const word = `otter-${randomBytes(3).toString("hex")}`;
     writeFileSync(join(h.dir, "note-for-gemini.txt"), `The magic word is ${word}.\n`);
     await h.setSettings({ policies: { list_directory: "auto", read_file: "auto" } });
-    const page = await h.context.newPage();
-    dismissSignIn(page);
-    page.on("console", (msg) => {
-      if (msg.text().startsWith("[gmb]") && process.env.GMB_LOGS) console.log(msg.text());
-    });
-    await page.addInitScript(() => {
-      localStorage.setItem("gmb-generic", "1");
-      localStorage.setItem("gmb-debug", "1");
-    });
-    await page.goto("https://gemini.google.com/app");
-    const editor = page.locator("rich-textarea .ql-editor");
-    await editor.waitFor({ timeout: 30_000 });
-    assert.equal(await h.toggle(page), true);
+    const { page, editor } = await openGemini(h, asUnknown((line) => process.env.GMB_LOGS && console.log(line)));
     await page.waitForFunction(() => document.querySelector("gmb-status")?.shadowRoot?.textContent?.includes("4 tools"), null, { timeout: 15_000 });
     await editor.click();
     await page.keyboard.type(`What is the magic word in the .txt file in the folder ${h.dir} on my computer?`);
@@ -173,21 +183,8 @@ describe("real Gemini as an unknown page, learned first", { skip: !live && "set 
     const word = `otter-${randomBytes(3).toString("hex")}`;
     writeFileSync(join(h.dir, "note-for-gemini.txt"), `The magic word is ${word}.\n`);
     await h.setSettings({ policies: { list_directory: "auto", read_file: "auto" } });
-    const page = await h.context.newPage();
-    dismissSignIn(page);
     const logs: string[] = [];
-    page.on("console", (msg) => {
-      if (msg.text().startsWith("[gmb]")) logs.push(msg.text());
-    });
-    // the generic mode, as on any page the extension does not know
-    await page.addInitScript(() => {
-      localStorage.setItem("gmb-generic", "1");
-      localStorage.setItem("gmb-debug", "1");
-    });
-    await page.goto("https://gemini.google.com/app");
-    const editor = page.locator("rich-textarea .ql-editor");
-    await editor.waitFor({ timeout: 30_000 });
-    assert.equal(await h.toggle(page), true);
+    const { page, editor } = await openGemini(h, asUnknown((line) => logs.push(line)));
     await page.waitForFunction(() => document.querySelector("gmb-status")?.shadowRoot?.textContent?.includes("4 tools"), null, { timeout: 15_000 });
 
     // learning: the test message goes in where the user clicks, and out with the send button
@@ -262,12 +259,7 @@ describe("real Gemini: its own folder", { skip: !live && "set GMB_LIVE=1 to run 
     writeFileSync(join(work, "GEMINI.md"), `# This project\n\nThe code word of this project is ${word}.\n`);
     // no shell: there ~ is the home folder of this computer, not the test's
     await h.setSettings({ policies: { run_command: "off", write_file: "off", list_directory: "auto", read_file: "auto" } });
-    const page = await h.context.newPage();
-    dismissSignIn(page);
-    await page.goto("https://gemini.google.com/app");
-    const editor = page.locator("rich-textarea .ql-editor");
-    await editor.waitFor({ timeout: 30_000 });
-    assert.equal(await h.toggle(page), true);
+    const { page, editor } = await openGemini(h);
     await page.waitForFunction(() => document.querySelector("gmb-status")?.shadowRoot?.textContent?.includes("tools"), null, { timeout: 15_000 });
 
     // an answer that has all these words, and no tool call in it

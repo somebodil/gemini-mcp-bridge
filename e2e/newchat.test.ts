@@ -6,7 +6,8 @@
 //
 // In each: the first message of the old chat carries the instructions, the next ones do not (also when the first
 // one is no longer on the page); the first message of the new chat carries them again, a call in its answer goes
-// round, and the next message carries nothing again.
+// round, and the next message carries nothing again. One page cannot be told from the old chat without learning it
+// (looksOld below): there the test holds what the README says of it, that the new chat gets no instructions.
 
 import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
@@ -115,7 +116,7 @@ async function say(page: Page, text: string): Promise<void> {
 
 const FOLDER = "What is in my folder?";
 
-async function scenario(opts: Opts, nc: NewChat, learned: boolean): Promise<void> {
+async function scenario(opts: Opts, nc: NewChat, learned: boolean, looksOld = false): Promise<void> {
   const c = await open(opts, ["Hello.", "Hi.", "Hey.", call("list_directory", { path: h.dir }), "There is a-file.txt.", "Fine."]);
   try {
     const first = learned ? 1 : 0;
@@ -138,6 +139,10 @@ async function scenario(opts: Opts, nc: NewChat, learned: boolean): Promise<void
     await say(c.page, FOLDER);
     await waitSent(c.page, first + 4);
     const q = await at(3);
+    if (looksOld) {
+      assert.equal(q, FOLDER, "new chat, taken for the old one: no instructions");
+      return;
+    }
     assert.ok(q.startsWith(MARK.instructions), `new chat, first message: ${q.slice(0, 60)}`);
     assert.ok(q.endsWith(FOLDER), q.slice(-60));
     await waitSent(c.page, first + 5);
@@ -153,7 +158,7 @@ async function scenario(opts: Opts, nc: NewChat, learned: boolean): Promise<void
   }
 }
 
-const CASES: { name: string; opts: Opts; nc: NewChat; learnedOnly?: string }[] = [
+const CASES: { name: string; opts: Opts; nc: NewChat; looksOld?: boolean }[] = [
   { name: "a list of chats in plain divs shows the last message, the address stays", opts: { chats: "div", address: true }, nc: { address: "same", view: "clear" } },
   {
     name: "a list of chats in a web component of its own, the new chat goes to / and gets its address with its answer",
@@ -164,8 +169,9 @@ const CASES: { name: string; opts: Opts; nc: NewChat; learnedOnly?: string }[] =
     name: "the new chat's home page shows the old chats as cards, where the list was",
     opts: { chats: "cards", address: true },
     nc: { address: "same", view: "landing" },
-    learnedOnly:
-      "not learned, a card that shows the old chat's last message in the middle of a new chat at the same address cannot be told from that message in the conversation: learn the page",
+    // not learned, a card that shows the old chat's last message in the middle of a new chat at the same address
+    // cannot be told from that message in the conversation
+    looksOld: true,
   },
   {
     name: "the old turns stay in the page, hidden, before the new chat's list of the same kind",
@@ -186,5 +192,5 @@ describe("new chats on hostile pages, learned", () => {
 });
 
 describe("new chats on hostile pages, not learned", () => {
-  for (const k of CASES) it(k.name, { skip: k.learnedOnly }, () => scenario(k.opts, k.nc, false));
+  for (const k of CASES) it(k.looksOld ? `${k.name}: taken for the old chat` : k.name, () => scenario(k.opts, k.nc, false, k.looksOld));
 });
