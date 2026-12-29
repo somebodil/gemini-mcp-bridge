@@ -153,6 +153,40 @@ const CASES: { name: string; opts: Opts }[] = [
   { name: "the home page shows the chats' titles (their first message) as cards", opts: { recent: true } },
 ];
 
+/** Calls that cannot be read: two errors go back, the third waits for Continue, and the call written right runs. */
+async function unreadable(learned: boolean): Promise<void> {
+  const broken = '```json\n{"mcp_call": {"tool": "list_directory", "arguments": {"path": "a\nb"}}}\n```';
+  const braces = '```json\n{"mcp_call": {"tool": "list_directory", "arguments": {"path": "<<END"}}}\na\nEND}}}\n```';
+  const c = await open({}, [broken, braces, broken, call("list_directory", { path: h.dir }), "There is a-file.txt."]);
+  try {
+    const first = learned ? 1 : 0;
+    if (learned) {
+      await learnEnterprise(c.page);
+      await c.page.evaluate(() => (window as unknown as MockWindow).__newChat());
+    }
+    await say(c.page, FOLDER);
+    const box = c.page.locator("gmb-status .notice", { hasText: "Stopped: 3 replies in a row" });
+    await box.waitFor({ timeout: 60_000 });
+    // longer than an unreadable call takes to be read
+    await c.page.waitForTimeout(8000);
+    const s = await sent(c.page);
+    assert.equal(s.length, first + 3);
+    assert.match(s[first + 1], /The value of "path" has a line break as it is, after `a` and before `b/);
+    assert.match(s[first + 2], /has no line that is only END: `END}}}` has `}}}` after it/);
+    await box.getByRole("button", { name: "Continue", exact: true }).click();
+    await waitSent(c, first + 5);
+    assert.match((await sent(c.page))[first + 4], /#1 list_directory → ok/);
+    assert.deepEqual(h.calls, ["list_directory"]);
+  } finally {
+    await c.page.close();
+  }
+}
+
+describe("calls that cannot be read, on an Enterprise-like page", () => {
+  it("learned: stops after the third in a row, and goes on with Continue", () => unreadable(true));
+  it("not learned: the same", () => unreadable(false));
+});
+
 describe("an Enterprise-like page, learned", () => {
   for (const k of CASES) it(k.name, () => scenario(k.opts, true));
 });

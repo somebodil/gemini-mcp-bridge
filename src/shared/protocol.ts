@@ -261,7 +261,14 @@ export interface ParsedCall {
   arguments: Record<string, unknown>;
 }
 
+/**
+ * What was wrong with a call that could not be read, for the user (i18n.ts): a line break or a tab in a string, the
+ * place or the end line of a text after the JSON, a call not complete, a double quote or a backslash not escaped, the JSON otherwise.
+ */
+export type Wrong = "control" | "text" | "cut" | "quote" | "escape" | "form";
+
 export interface ParseProblem {
+  wrong: Wrong;
   /** What Gemini wrote, shortened, so that the error sent back shows it what went wrong. */
   snippet: string;
   error: string;
@@ -313,7 +320,7 @@ function readCalls(text: string, result: ParseResult, inBlock: boolean): void {
     let start = m.index - 1;
     while (start >= next && /\s/.test(text[start])) start--;
     if (start < next || text[start] !== "{") {
-      if (inBlock) result.problems.push({ snippet: shorten(text.slice(next)), error: `"${CALL_KEY}" must open its object, as its only key.`, source: text.slice(next) });
+      if (inBlock) result.problems.push({ wrong: "form", snippet: shorten(text.slice(next)), error: `"${CALL_KEY}" must open its object, as its only key.`, source: text.slice(next) });
       continue;
     }
     const end = matchBrace(text, start);
@@ -322,27 +329,31 @@ function readCalls(text: string, result: ParseResult, inBlock: boolean): void {
     try {
       value = JSON.parse(source) as Record<string, unknown>;
     } catch (e) {
-      // the AI is shown where JSON.parse stopped (Chrome's message says "at position N"), not only the start of the call
-      // and an escape that JSON does not take is named there, with what to write instead
-      const at = Number(/at position (\d+)/.exec(errorText(e))?.[1]);
+      // the AI is shown where JSON.parse stopped (Chrome's message says "at position N", but for a call that ends too
+      // early), not only the start of the call, and told what stands there and what to write instead
+      const said = errorText(e);
+      const at = /end of JSON input/.test(said) ? source.length : Number(/at position (\d+)/.exec(said)?.[1]);
       const known = Number.isInteger(at);
+      const escape = known ? badEscape(source, at) : "";
+      const seen = known && !escape ? stoppedBy(source, at) : undefined;
       result.problems.push({
+        wrong: escape ? "escape" : (seen?.wrong ?? "form"),
         snippet: known ? around(source, at) : shorten(source),
         source: known ? `${source.slice(0, at)}${STOPPED}${source.slice(at)}` : source,
-        error: `JSON.parse cannot read the call: ${errorText(e)}. ${known ? badEscape(source, at) : ""}${HOW} ${OR_AS_IT_IS}`,
+        error: `JSON.parse cannot read the call: ${said}. ${seen?.text ?? `${escape}${HOW} ${OR_AS_IT_IS}`}`,
       });
       return;
     }
     const call = toCall(value[CALL_KEY]);
     next = end + 1;
     if (typeof call === "string") {
-      result.problems.push({ snippet: shorten(source), error: call, source });
+      result.problems.push({ wrong: "form", snippet: shorten(source), error: call, source });
       continue;
     }
     const after = textsAfter(call, text, next, inBlock);
     if (typeof after === "string") {
       // what follows is the text meant for the call, not calls of its own
-      result.problems.push({ snippet: shorten(source), error: after, source });
+      result.problems.push({ wrong: "text", snippet: shorten(source), error: after, source });
       return;
     }
     result.calls.push(call);
@@ -363,6 +374,19 @@ function lineOf(text: string, from: number, word: string): number {
     if (text.slice(i, e < 0 ? text.length : e).trim() === word) return i;
   }
   return -1;
+}
+
+/**
+ * The line of `text` meant as its end line, with something after the word ("END}}}", as if the JSON closed there):
+ * one with closing braces, or the last line with only signs after the word. "END;" further up is the text's own (SQL).
+ */
+function almostEnd(text: string, word: string): string | undefined {
+  const lines = text
+    .split("\n")
+    .map((l) => l.trim())
+    .filter(Boolean);
+  const after = (l: string) => (l.startsWith(word) ? l.slice(word.length).trim() : "");
+  return lines.find((l) => /^["'\])}]*}["'\])},;]*$/.test(after(l))) ?? lines.slice(-1).find((l) => /^[^\p{L}\p{N}_]+$/u.test(after(l)));
 }
 
 /** A here-document of the shell that ends a string argument, its lines not in the string. */
@@ -394,10 +418,17 @@ function textsAfter(call: ParsedCall, text: string, from: number, inBlock: boole
   for (const { key, word } of wanted) {
     const end = lineOf(text, at, word);
     if (end < 0) {
+      const rest = text.slice(at);
+      const near = almostEnd(rest, word);
+      if (near)
+        return (
+          `The text of "${key}" (<<${word}) has no line that is only ${word}: \`${near}\` has \`${near.slice(word.length).trim()}\` after it. ` +
+          `Write ${word} alone on that line: the JSON is closed already, before the text.`
+        );
       // most often a line of ``` in the text ended the block: the rest of the text, the end line too, is outside it
-      const fenced = /^[ \t]*```/m.test(text.slice(at));
+      const fenced = /^[ \t]*```/m.test(rest);
       return (
-        `The text of "${key}" (<<${word}) has no line ${word} after it in the code block: end it with a line that is only ${word}. ` +
+        `The text of "${key}" (<<${word}) has no line ${word} after it in the code block${rest.trim() ? `, which ends with ${before(rest.trimEnd())}` : ""}: end it with a line that is only ${word}. ` +
         (fenced
           ? `Your text has a line that starts with \`\`\`, and the code block ended at a line of \`\`\` in it, before ${word}: ${LONGER_FENCE}`
           : `If your text has a line that starts with \`\`\`, the code block ended there, before ${word}: ${LONGER_FENCE}`)
@@ -503,6 +534,96 @@ function around(s: string, at: number, n = 150): string {
   const a = Math.max(0, at - n);
   const b = Math.min(s.length, at + n);
   return `${a > 0 ? "..." : ""}${s.slice(a, at)}${STOPPED}${s.slice(at, b)}${b < s.length ? "..." : ""}`;
+}
+
+/** The end of the last line of `s`, or the start of its first, as an error quotes it. */
+const before = (s: string, n = 30) => quoted(s.slice(s.lastIndexOf("\n") + 1), (l) => (l.length > n ? `...${l.slice(-n)}` : l));
+const behind = (s: string, n = 30) => quoted(s.split("\n", 1)[0], (l) => (l.length > n ? `${l.slice(0, n)}...` : l));
+const quoted = (line: string, cut: (l: string) => string) => (line.trim() ? `\`${cut(line.trim())}\`` : "");
+
+/** What the call holds before the place where JSON.parse stopped (all of that is JSON). */
+interface Before {
+  /** The last string: where its text begins and ends, whether it is a key, and the keys on the way to it. */
+  last?: { from: number; to: number; closed: boolean; isKey: boolean; path: string[] };
+  /** Objects and lists not closed yet. */
+  open: number;
+}
+
+function readBefore(s: string, at: number): Before {
+  const open: { list: boolean; key: string }[] = [];
+  let last: Before["last"];
+  let keyNext = false;
+  for (let i = 0; i < at; i++) {
+    const c = s[i];
+    if (c === '"') {
+      let j = i + 1;
+      while (j < at && s[j] !== '"') j += s[j] === "\\" ? 2 : 1;
+      const closed = j < at;
+      last = { from: i + 1, to: Math.min(j, at), closed, isKey: keyNext, path: open.map((o) => (o.list ? "[]" : o.key)) };
+      if (keyNext) open[open.length - 1].key = s.slice(i + 1, j);
+      i = j;
+    } else if (c === "{" || c === "[") {
+      open.push({ list: c === "[", key: "" });
+      keyNext = c === "{";
+    } else if (c === "}" || c === "]") {
+      open.pop();
+      keyNext = false;
+    } else if (c === ",") keyNext = open.at(-1)?.list === false;
+    else if (c === ":") keyNext = false;
+  }
+  return { last, open: open.length };
+}
+
+/**
+ * What stands where JSON.parse stopped (an escape aside: badEscape), and the one thing to do about it; undefined when
+ * it is none of these. A string that is an argument of its own can go after the JSON as it is: most of these come of a
+ * long text in the JSON.
+ */
+function stoppedBy(s: string, at: number): { wrong: Wrong; text: string } | undefined {
+  const { last, open } = readBefore(s, at);
+  const inString = !!last && !last.closed;
+  const path = last && !last.isKey ? last.path : [];
+  const argument = path.length === 3 && path[0] === CALL_KEY && path[2] !== "[]" && path[1] !== "[]" ? path[2] : undefined;
+  const name = path.length ? path.filter((k) => k !== "[]").at(-1) : undefined;
+  const value = name === undefined ? "A string" : `The value of "${name}"`;
+  const outside = (what: string) =>
+    `Write ${what} after the JSON: "${argument}": "<<END" with the JSON closed on that line, then its lines as they are in the same block, then a line that is only END.`;
+
+  if (!s.slice(at).trim()) {
+    const whole = s.trimEnd();
+    const what = inString ? `no double quote closes ${name === undefined ? "its last string" : `the value of "${name}"`}` : `${open} closing bracket${open === 1 ? " is" : "s are"} missing`;
+    return {
+      wrong: "cut",
+      text:
+        `The call ends after ${before(whole)}, before its JSON is complete: ${what}. ${whole.endsWith("}") ? "" : "It seems cut off in the middle. "}` +
+        (inString && argument ? outside("the whole call again, its text") : "Write the whole call again, to its last closing brace."),
+    };
+  }
+  const c = s[at];
+  if (inString && c < " ") {
+    const breaks = c === "\n" || c === "\r";
+    const code = c.charCodeAt(0).toString(16).padStart(4, "0");
+    const what = breaks ? "a line break" : c === "\t" ? "a tab" : `the control character U+${code.toUpperCase()}`;
+    const around = [before(s.slice(last.from, at)), behind(s.slice(at + 1))];
+    const where = [around[0] && `after ${around[0]}`, around[1] && `before ${around[1]}`].filter(Boolean).join(" and ");
+    const does = !breaks && c !== "\t" ? `Write it as \\u${code}.` : argument ? outside("the text") : "Write each line break in a string as \\n and each tab as \\t.";
+    return { wrong: "control", text: `${value} has ${what} as it is${where ? `, ${where}` : ""}: a JSON string cannot hold one. ${does}` };
+  }
+  // a string that ended right before
+  if (!last?.closed || last.isKey || s.slice(last.to + 1, at).trim()) return undefined;
+  const word = AS_IT_IS.exec(s.slice(last.from, last.to).trim())?.[2];
+  if (word && name !== undefined)
+    return {
+      wrong: "text",
+      text: `The JSON is not closed before the text of "${name}" (<<${word}): write all its closing braces on the line of "<<${word}", then the text, then a line that is only ${word}, with nothing after it.`,
+    };
+  const key = /^"((?:[^"\\\n]|\\.)*)"\s*:/.exec(s.slice(at))?.[1];
+  if (key !== undefined) return { wrong: "form", text: `A comma is missing before "${key}": write it there.` };
+  if (c === ":") return undefined;
+  return {
+    wrong: "quote",
+    text: `${value} ends at the double quote before ${behind(s.slice(at))}: a double quote in the text ends the string there. ${argument ? outside("the text") : 'Write each double quote in the text as \\".'}`,
+  };
 }
 
 /** What JSON takes after a backslash in a string: anything else there stops JSON.parse. */

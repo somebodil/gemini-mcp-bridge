@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { Outcome, ParsedCall } from "../shared/protocol.ts";
-import { runSteps, unreadable, type Runner, type Step } from "./calls.ts";
+import { MAX_UNREADABLE_REPLIES, runSteps, Unreadable, unreadable, type Runner, type Step } from "./calls.ts";
 
 class Row {
   state = "";
@@ -102,5 +102,34 @@ describe("runSteps", () => {
     };
     await runSteps([call("read", 1), call("read", 2), call("read", 3)], r);
     assert.equal(most(), 2);
+  });
+});
+
+describe("Unreadable", () => {
+  it("says to stop at the third reply in a row with nothing but unreadable calls, and what was wrong, each once", () => {
+    assert.equal(MAX_UNREADABLE_REPLIES, 3);
+    const u = new Unreadable();
+    u.reply(["text"], 0);
+    // several in one reply are one try
+    u.reply(["control", "control"], 0);
+    assert.equal(u.stop, null);
+    u.reply(["text"], 0);
+    assert.deepEqual(u.stop, ["text", "control"]);
+    u.reset();
+    assert.equal(u.stop, null);
+  });
+
+  it("begins anew at a call that could be read, also beside one that could not, and at an answer without a call", () => {
+    for (const [wrong, readable] of [[[], 1], [["cut"], 1], [[], 0]] as const) {
+      const u = new Unreadable();
+      u.reply(["cut"], 0);
+      u.reply(["cut"], 0);
+      u.reply([...wrong], readable);
+      u.reply(["cut"], 0);
+      u.reply(["cut"], 0);
+      assert.equal(u.stop, null);
+      u.reply(["cut"], 0);
+      assert.deepEqual(u.stop, ["cut"]);
+    }
   });
 });

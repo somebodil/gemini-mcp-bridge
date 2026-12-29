@@ -20,7 +20,7 @@ import {
 } from "../shared/protocol.ts";
 import { failed, problem, problemOnce } from "../shared/report.ts";
 import { noSuchTool } from "../shared/tools.ts";
-import { runSteps, unreadable, type Step } from "./calls.ts";
+import { MAX_UNREADABLE_REPLIES, runSteps, Unreadable, unreadable, type Step } from "./calls.ts";
 import { layoutChange, letters, loadLayout, saveLayout, type Layout, type Role } from "./layout.ts";
 import { checkLayout, Learner, outlineItems, withPicked, type RoleResult } from "./learn.ts";
 import { Overlay } from "./overlay.ts";
@@ -28,7 +28,7 @@ import type { NewChat } from "./new-chat.ts";
 import { Picker } from "./picker.ts";
 import { callOverPort, notRun } from "./port.ts";
 import { dbg, deepTarget, editableOf, fromOurs, inputAreaRects, pageStructure, plainEnter, short, sleep, wakeSleeps, type Finished, type Page } from "./page.ts";
-import { Programs } from "./programs.ts";
+import { Programs, STUCK_TOLD } from "./programs.ts";
 import { measure, perfRunning, startPerf, stopPerf, timed } from "./perf.ts";
 import { installPageStyle, pageIsDark, Pill, removePageStyle, setTheme, type FlowView, type LearnBox, type Notice, type Row } from "./ui.ts";
 
@@ -85,6 +85,8 @@ export function startBridge(page: Page): () => void {
   let run: AbortController | null = null;
   /** Results that wait because the user is writing; they go in front of the user's next message. */
   let pendingResults: string | null = null;
+  /** Replies in a row with nothing but calls that could not be read. */
+  const unread = new Unreadable();
   let lastAddress = page.address();
   /** Hash of the instructions this tab last sent. */
   let lastGiven: string | undefined;
@@ -121,6 +123,7 @@ export function startBridge(page: Page): () => void {
         pendingResults = null;
         notice = null;
         flow = null;
+        unread.reset();
       }
       render();
     },
@@ -153,10 +156,12 @@ export function startBridge(page: Page): () => void {
     // the switch is that of a conversation, and on the way to a new one it says nothing
     active: () => (opening ? !stopped && !!state?.enabled : active() && canOpen()),
     free: (newChat) =>
-      // results that wait for the user's next message belong to this conversation
-      !(newChat && pendingResults !== null) &&
+      // results that wait for the user's next message belong to this conversation; the errors of calls that could not
+      // be read are no loss
+      !(newChat && pendingResults !== null && !stuck()) &&
       !learner && !picker && !holding && !run && page.progress() === null && !page.writing() && notice?.kind !== "inBox" && page.inputArea().length > 0 && !userWrites(),
     running: () => run !== null,
+    stuck,
     busy: () => run !== null || holding || page.progress() !== null || page.writing() || pendingResults !== null || notice?.kind === "inBox",
     newChat: (opened, wanted) => openNewChat(opened, wanted),
     empty: () => page.empty(),
@@ -169,6 +174,17 @@ export function startBridge(page: Page): () => void {
       if (Date.now() - tickedAt >= TICK_MS) tick();
     },
   });
+
+  /** Stopped after replies with nothing but calls that could not be read, till the user goes on. */
+  function stuck(): boolean {
+    return notice?.kind === "stuck";
+  }
+
+  /** The notice of results that wait goes with them. */
+  function resultsWent(): void {
+    pendingResults = null;
+    if (notice?.kind === "results" || stuck()) notice = null;
+  }
 
   /** The user has something in the input box, or did something on the page a moment ago: they may be about to write. */
   function userWrites(): boolean {
@@ -344,6 +360,7 @@ export function startBridge(page: Page): () => void {
     dbg("user send", e.type, { active: active(), tools: state?.tools.length });
     if (!active()) return;
     userStopped = false;
+    unread.reset();
     programs.userDid();
     if (passNext || (!pendingResults && (!state || state.tools.length === 0))) {
       // after a send of the extension's that did not go, the text is in the box as it was to go: the page sends it
@@ -438,10 +455,7 @@ export function startBridge(page: Page): () => void {
       notice = { kind: "sendFailed", text: t("notInBox") };
       return false;
     }
-    if (front.results) {
-      pendingResults = null;
-      if (notice?.kind === "results") notice = null;
-    }
+    if (front.results) resultsWent();
     return true;
   }
 
@@ -524,6 +538,7 @@ export function startBridge(page: Page): () => void {
     pendingResults = null;
     passNext = false;
     flow = null;
+    unread.reset();
     page.otherConversation();
     sessionStorage.removeItem(offKey("new"));
   }
@@ -543,6 +558,10 @@ export function startBridge(page: Page): () => void {
       "calls",
       items.map((it) => it.calls.map((c) => c.tool)),
       items.map((it) => it.problems),
+    );
+    unread.reply(
+      items.flatMap((it) => it.problems.map((p) => p.wrong)),
+      items.reduce((n, it) => n + it.calls.length, 0),
     );
     if (!items.length) {
       flow = { stage: "done", at: Date.now() };
@@ -579,7 +598,10 @@ export function startBridge(page: Page): () => void {
         problem("The reply is no longer on the page (the page drew the conversation anew, or it was deleted): its results were not sent.");
         return;
       }
-      await deliver(formatResults(outcomes, state?.behavior.maxResultChars ?? RESULT_CHARS));
+      const message = formatResults(outcomes, state?.behavior.maxResultChars ?? RESULT_CHARS);
+      const wrong = unread.stop;
+      if (wrong) stopUnreadable(message, wrong.map((w) => t(`wrong_${w}`)).join(", "));
+      else await deliver(message);
     } finally {
       if (run === ctrl) run = null;
     }
@@ -653,6 +675,36 @@ export function startBridge(page: Page): () => void {
     if (!r.ok && !signal.aborted) problem(`${call.tool} failed (${r.durationMs} ms): ${r.text}`, { arguments: call.arguments });
     row.set(r.ok ? "done" : "error", { output: r.text, durationMs: r.durationMs });
     return { tool: call.tool, ok: r.ok, text: r.text };
+  }
+
+  /**
+   * The AI writes calls that cannot be read again and again: `message`, the last errors, is not sent. It goes when the
+   * user says to go on, or in front of what they write next.
+   */
+  function stopUnreadable(message: string, what: string): void {
+    const n = MAX_UNREADABLE_REPLIES;
+    problem(`Stopped: ${n} replies in a row held only calls that could not be read (${what}). The last error was not sent; "${t("stuckContinue")}" in the extension's box sends it.`);
+    flow = null;
+    pendingResults = message;
+    notice = {
+      kind: "stuck",
+      text: t("stuck", { n, what }),
+      action: {
+        label: t("stuckContinue"),
+        run: () => {
+          const waiting = pendingResults;
+          if (!waiting) return;
+          pendingResults = null;
+          unread.reset();
+          programs.userDid();
+          void sendNow(waiting, page.editorText());
+        },
+      },
+    };
+    programs.over({
+      error: `No answer: ${n} replies in a row held only calls of tools that could not be read (${what}), so the extension stopped sending the errors back. ${STUCK_TOLD}`,
+    });
+    render();
   }
 
   async function deliver(message: string): Promise<void> {
@@ -754,6 +806,7 @@ export function startBridge(page: Page): () => void {
         return "failed";
       }
       userStopped = false;
+      unread.reset();
       page.expect(page.editorText(), front.given);
       if (!(await page.submit())) {
         if (!alive()) return "failed";
@@ -763,10 +816,7 @@ export function startBridge(page: Page): () => void {
         return "failed";
       }
       lastGiven = front.given ?? lastGiven;
-      if (front.results) {
-        pendingResults = null;
-        if (notice?.kind === "results") notice = null;
-      }
+      if (front.results) resultsWent();
       flow = { stage: "sent", at: Date.now(), with: front.along, wroteAt: 0 };
       return "sent";
     } finally {

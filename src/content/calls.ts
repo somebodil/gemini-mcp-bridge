@@ -3,7 +3,7 @@
 // results come out in reply order either way. Nothing here touches the page: what runs a call and what shows it
 // are handed in.
 
-import { MAX_CALLS_PER_REPLY, type Outcome, type ParsedCall, type ParseProblem } from "../shared/protocol.ts";
+import { MAX_CALLS_PER_REPLY, type Outcome, type ParsedCall, type ParseProblem, type Wrong } from "../shared/protocol.ts";
 
 /** What shows a call on the page; here it is only told that the call was passed over. */
 interface Shown {
@@ -23,12 +23,38 @@ export interface Runner<R extends Shown> {
 }
 
 /** What goes back to the AI for a block that could not be read as a call. */
-export function unreadable(p: ParseProblem): Outcome {
+export function unreadable(p: Pick<ParseProblem, "snippet" | "error">): Outcome {
   return {
     tool: "mcp_call",
     ok: false,
-    text: `${p.error}\nYou wrote: ${p.snippet}\nWrite the call again as {"mcp_call": {"tool": "TOOL_NAME", "arguments": {...}}} in a code block.`,
+    text: `${p.error}\nYou wrote: ${p.snippet}\nWrite the call again as {"mcp_call": {"tool": "TOOL_NAME", "arguments": {...}}} in a code block fenced with four backticks.`,
   };
+}
+
+/**
+ * Replies in a row that hold only calls that could not be read: the errors of the last one are not sent any more, till
+ * the user says to go on. An AI that did not mend its call twice writes it a third time, and a hundredth.
+ */
+export const MAX_UNREADABLE_REPLIES = 3;
+
+/** Counts them. A reply with a call that could be read, however the tool went, or with none begins anew. */
+export class Unreadable {
+  private readonly rounds: Wrong[] = [];
+
+  /** A reply: what was wrong with its calls (one word for each that could not be read), and how many could be read. */
+  reply(wrong: Wrong[], readable: number): void {
+    if (readable || !wrong.length) this.reset();
+    else this.rounds.push(...wrong.slice(0, 1));
+  }
+
+  reset(): void {
+    this.rounds.length = 0;
+  }
+
+  /** What was wrong, each once, when it is time to stop; null otherwise. */
+  get stop(): Wrong[] | null {
+    return this.rounds.length >= MAX_UNREADABLE_REPLIES ? [...new Set(this.rounds)] : null;
+  }
 }
 
 /**

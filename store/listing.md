@@ -33,6 +33,7 @@ HOW IT WORKS
 YOU STAY IN CONTROL
 • Tools run by themselves; a tool you set to Ask waits for your Run each time, and one you set to Off is not offered.
 • Calls in old conversations never run: only replies written while you watch.
+• When Gemini writes a call that cannot be read three times in a row, the extension stops and waits for your Continue.
 • The extension reaches only 127.0.0.1 and localhost.
 
 WHAT YOU NEED
@@ -63,6 +64,7 @@ Gemini MCP Bridge는 웹의 Gemini(gemini.google.com, Gemini Enterprise, 다른 
 내가 정합니다
 • 도구는 스스로 실행됩니다. 묻기로 둔 도구는 매번 실행을 누를 때까지 기다리고, 끄기로 둔 도구는 Gemini에게 알리지 않습니다.
 • 지난 대화의 호출은 실행하지 않습니다. 보는 동안 쓰인 답변만 다룹니다.
+• Gemini가 읽을 수 없는 호출을 세 번 잇달아 쓰면 확장이 멈추고, 계속을 누를 때까지 기다립니다.
 • 확장은 127.0.0.1과 localhost에만 연결합니다.
 
 필요한 것

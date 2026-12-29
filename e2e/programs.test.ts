@@ -226,6 +226,42 @@ describe("a program asks the chat", () => {
       { settings: { ...auto(), maxProgramMessages: 2 } },
     ));
 
+  it("is told why when the AI writes only calls that cannot be read; nothing goes into that chat till Continue, but into a new one", () => {
+    const broken = '```json\n{"mcp_call": {"tool": "run_command", "arguments": {"command": "a\nb"}}}\n```';
+    return withChat([broken, broken, broken, broken, "Now I know.", "Hello.", broken, broken, broken, "In a new chat."], async (p) => {
+      const box = p.locator("gmb-status .notice", { hasText: "Stopped: 3 replies in a row" });
+      const no = await asking.ask("Do it.");
+      assert.ok(no.isError && /^No answer: 3 replies in a row held only calls .*\(a line break or a tab inside the quotes\).* press "Continue" in the tab/.test(no.text), no.text);
+      assert.equal((await sent(p)).length, 3);
+      await box.waitFor();
+      // the chat is stopped for programs too, and they hear of it at once
+      const again = await asking.ask("And now?");
+      assert.ok(again.isError && /^Not sent: the chat is stopped, .* A question with "new_chat" can be asked at once\.$/.test(again.text), again.text);
+      assert.equal((await sent(p)).length, 3);
+      await box.getByRole("button", { name: "Continue", exact: true }).click();
+      await waitSent(p, 5);
+      await until("ready", () => asking.states.at(-1) === "ready");
+      assert.deepEqual(await asking.ask("Hello?"), { text: "Hello.", isError: false });
+      assert.equal((await sent(p)).at(-1), "[Claude Code] Hello?");
+      // the user's own exchange stops while a program's message waits: that is not held for good
+      await p.waitForTimeout(3500);
+      await editor(p).click();
+      await p.keyboard.type("mine");
+      const waiting = asking.ask("When you are done");
+      await until("held", () => asking.states.some((s) => s.startsWith("held")));
+      await p.keyboard.press("Enter");
+      const refused = await waiting;
+      assert.ok(refused.isError && /^Not sent: the chat is stopped/.test(refused.text), refused.text);
+      await box.waitFor();
+      const before = (await sent(p)).length;
+      assert.deepEqual(await asking.ask("Somewhere else", "Claude Code", true), { text: "In a new chat.", isError: false });
+      const s = await sent(p);
+      assert.equal(s.length, before + 1);
+      assert.ok(s[before].startsWith(MARK.instructions) && !s[before].includes("mcp_call → error"), s[before].slice(0, 80));
+      assert.equal(await box.count(), 0);
+    });
+  });
+
   it("goes on after the page is loaded anew, and ends when the bridge is turned off in the tab", () =>
     withChat([], async (p) => {
       await p.reload();

@@ -690,6 +690,100 @@ describe("rounds and sends", () => {
     }));
 });
 
+describe("calls that cannot be read, again and again", () => {
+  const block = (text: string) => `Let me check.\n\`\`\`json\n${text}\n\`\`\``;
+  const breaks = block('{"mcp_call": {"tool": "run_command", "arguments": {"command": "echo one\necho two"}}}');
+  const braces = block('{"mcp_call": {"tool": "run_command", "arguments": {"command": "<<END"}}}\necho one\nEND}}}');
+  const cut = block('{"mcp_call": {"tool": "run_command", "arguments": {"command": "echo one');
+  const box = (page: Page) => page.locator("gmb-status .notice");
+  const goOn = (page: Page) => box(page).getByRole("button", { name: "Continue", exact: true });
+
+  it("are told what they hold, and after the third in a row nothing goes back till Continue; then the call written right runs", async () => {
+    await h.setSettings(auto("run_command"));
+    await withMock([breaks, braces, cut, call("run_command", { command: "echo right" }), "Done."], async (m) => {
+      const { page } = m;
+      await say(page, "go");
+      await box(page).waitFor({ timeout: 30_000 });
+      const text = await box(page).innerText();
+      assert.match(text, /^Stopped: 3 replies in a row held only calls that cannot be read \(a line break or a tab inside the quotes, a long text not placed or ended as asked, a call that ends too early\)\./);
+      // longer than a reply takes to be read and answered
+      await page.waitForTimeout(3000);
+      const s = await sent(page);
+      assert.equal(s.length, 3, "the user's message and two errors");
+      assert.match(s[1], /The value of "command" has a line break as it is, after `echo one` and before `echo two/);
+      assert.match(s[2], /has no line that is only END: `END}}}` has `}}}` after it\. Write END alone on that line/);
+      assert.equal((await editorText(page)).trim(), "");
+      assert.match(m.errors.at(-1) ?? "", /^\[MCP Bridge\] Stopped: 3 replies in a row/);
+      await goOn(page).click();
+      await waitSent(page, 5);
+      const all = await sent(page);
+      assert.match(all[3], /The call ends after `.*echo one`, before its JSON is complete: no double quote closes the value of "command"\. It seems cut off/);
+      assert.match(all[4], /#1 run_command → ok[\s\S]*right/);
+      assert.equal(await box(page).count(), 0);
+      assert.deepEqual(h.calls, ["run_command"]);
+    });
+  });
+
+  it("the same call twelve times: two errors go back, and after Continue again two and the one that waited", () =>
+    withMock(Array.from({ length: 12 }, () => breaks), async ({ page }) => {
+      await say(page, "go");
+      await box(page).waitFor({ timeout: 30_000 });
+      assert.equal((await sent(page)).length, 3);
+      await goOn(page).click();
+      await box(page).waitFor({ state: "detached" });
+      await box(page).waitFor({ timeout: 30_000 });
+      await page.waitForTimeout(3000);
+      assert.equal((await sent(page)).length, 6);
+    }));
+
+  it("a call that could be read begins the count anew, also one whose tool failed", async () => {
+    await h.setSettings(auto("read_file"));
+    const failing = call("read_file", { path: join(h.dir, "not-there.txt") });
+    await withMock([breaks, cut, failing, breaks, cut, "I give up."], async (m) => {
+      await say(m.page, "go");
+      await waitSent(m.page, 6);
+      await waitLog(m, /calls \[\] \[\]/);
+      assert.match((await sent(m.page))[3], /#1 read_file → error/);
+      assert.equal(await box(m.page).count(), 0);
+    });
+  });
+
+  it("does not count tools that fail: they go on", async () => {
+    await h.setSettings(auto("read_file"));
+    const failing = call("read_file", { path: join(h.dir, "not-there.txt") });
+    await withMock([failing, failing, failing, failing, "I give up."], async ({ page }) => {
+      await say(page, "go");
+      await waitSent(page, 5);
+      assert.equal(await box(page).count(), 0);
+    });
+  });
+
+  it("the user's own message takes the last error along, and the count begins anew", () =>
+    withMock([breaks, breaks, breaks, breaks, breaks, "Fine."], async (m) => {
+      await say(m.page, "go");
+      await box(m.page).waitFor({ timeout: 30_000 });
+      await say(m.page, "use a file instead");
+      await waitSent(m.page, 6);
+      const s = await sent(m.page);
+      assert.ok(s[3].startsWith(MARK.results) && s[3].endsWith("use a file instead"), s[3]);
+      await waitLog(m, /calls \[\] \[\]/);
+      assert.equal(await box(m.page).count(), 0);
+    }));
+
+  it("a new chat is not stopped, and gets nothing of the old one", () =>
+    withMock([breaks, breaks, breaks, breaks, breaks, "Fine."], async (m) => {
+      await say(m.page, "go");
+      await box(m.page).waitFor({ timeout: 30_000 });
+      await m.page.evaluate(() => (window as unknown as MockWindow).__newChat());
+      await box(m.page).waitFor({ state: "detached" });
+      await say(m.page, "another thing");
+      await waitSent(m.page, 6);
+      const s = await sent(m.page);
+      assert.ok(s[3].startsWith(MARK.instructions) && s[3].endsWith("another thing") && !s[3].includes("mcp_call → error"));
+      assert.equal(await box(m.page).count(), 0);
+    }));
+});
+
 describe("gemini.google.com is not learned", () => {
   it("offers no learning: the extension knows the page", () =>
     withMock(["Nothing more to say."], async (m) => {

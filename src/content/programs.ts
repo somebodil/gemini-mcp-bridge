@@ -23,6 +23,8 @@ export interface ChatHost {
   free(newChat: boolean): boolean;
   /** A call of the chat's AI runs. */
   running(): boolean;
+  /** Stopped after replies with nothing but calls that could not be read: nothing goes into this conversation till the user goes on. */
+  stuck(): boolean;
   /** An exchange goes on: a reply is awaited, a call runs or waits for Run, results wait for the user. */
   busy(): boolean;
   /** Opens a new chat, as long as it is `wanted`; `opened`: the page was loaded anew on the way there. */
@@ -42,6 +44,9 @@ export interface ChatHost {
   /** Runs what waits for time to pass: the page's own timers are slowed down now. */
   pulse(): void;
 }
+
+/** What a program can do about a chat that is stopped (ChatHost.stuck). */
+export const STUCK_TOLD = `Tell the user: they can press "${t("stuckContinue")}" in the tab, or write in the chat themselves. A question with "new_chat" can be asked at once.`;
 
 type Stage = "held" | "opening" | "sending" | "sent";
 
@@ -182,6 +187,11 @@ export class Programs {
     }
     if (!this.now) this.now = [...this.lines.values()].find((l) => l.message) ?? null;
     const now = this.now;
+    if (now?.stage === "held" && this.host.stuck() && !this.opensFirst(now)) {
+      this.now = null;
+      now.reply(`Not sent: the chat is stopped, since its AI wrote only calls that could not be read, several times in a row. ${STUCK_TOLD}`, true);
+      return this.step();
+    }
     if (now?.stage === "held" && this.host.free(this.opensFirst(now))) void this.go(now);
     else if (now?.stage === "sent") this.watch(now);
     this.tell();

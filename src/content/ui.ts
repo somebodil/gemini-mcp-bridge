@@ -257,7 +257,7 @@ export class Card {
 // Status button and its panel
 
 export interface Notice {
-  kind: "results" | "inBox" | "sendFailed";
+  kind: "results" | "stuck" | "inBox" | "sendFailed";
   text: string;
   action?: { label: string; run: () => void };
 }

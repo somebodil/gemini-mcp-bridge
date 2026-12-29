@@ -385,18 +385,11 @@ describe("escapes", () => {
       // a backslash not doubled
       [naive(String.raw`grep -E '\d+' f`), /Bad escaped character/],
       [naive(String.raw`ls C:\Users\me`), /Bad escaped character/],
-      // a line break or a tab as it is, not \n or \t
-      [naive("cat <<'EOF' > a.py\nprint(1)\nEOF"), /Bad control character/],
-      [naive("printf 'a\tb'"), /Bad control character/],
-      // a double quote not escaped
-      ['{"mcp_call": {"tool": "run_command", "arguments": {"command": "echo "hi""}}}', /./],
       // a trailing comma, a comment, single quotes (in the values, and around the key too)
       ['{"mcp_call": {"tool": "a", "arguments": {},}}', /./],
       ['{"mcp_call": {\n  // list it\n  "tool": "a"}}', /./],
       ["{\"mcp_call\": {'tool': 'a'}}", /./],
       ["{'mcp_call': {'tool': 'a'}}", /Expected property name/],
-      // cut off
-      ['{"mcp_call": {"tool": "run_command", "arguments": {"command": "ls', /Unterminated string/],
     ];
     for (const [block, why] of cases) {
       const r = parseCalls([block]);
@@ -406,7 +399,7 @@ describe("escapes", () => {
       assert.match(r.problems[0].error, hint, block);
     }
     // the snippet marks where JSON.parse stopped
-    assert.match(parseCalls([cases[4][0]]).problems[0].snippet, /echo "<<JSON\.parse stopped here>>hi"/);
+    assert.match(parseCalls(['{"mcp_call": {"tool": "run_command", "arguments": {"command": "echo "hi""}}}']).problems[0].snippet, /echo "<<JSON\.parse stopped here>>hi"/);
   });
 
   it("names the escape JSON.parse stopped at, with what to write in its place, before how to write a JSON string", () => {
@@ -454,6 +447,63 @@ describe("escapes", () => {
   it("asks Gemini to keep commands to the shell's syntax", () => {
     assert.match(buildInstructions([readFile]), /command line takes only the syntax of that shell.*never Python or the code of another language as commands\./);
     assert.match(buildInstructions([readFile]), /save it to a file first \(with a here-document in the command line, or a tool that writes files\), then run that file: both can go in one command\./);
+  });
+});
+
+describe("what stands where JSON.parse stopped", () => {
+  const problem = (block: string) => {
+    const r = parseCalls([block]);
+    assert.deepEqual(r.calls, [], block);
+    assert.equal(r.problems.length, 1, block);
+    return r.problems[0];
+  };
+  const args = (json: string) => `{"mcp_call": {"tool": "t", "arguments": ${json}}}`;
+  const after = (key: string, what = "the text") =>
+    ` Write ${what} after the JSON: "${key}": "<<END" with the JSON closed on that line, then its lines as they are in the same block, then a line that is only END.`;
+
+  /** Each: the block, what is wrong with it in a word, and all of the error after JSON.parse's own words. */
+  const cases: [string, string, string, string][] = [
+    ["a line break in an argument", naive("cat <<'EOF' > a.py\nprint(1)\nEOF"), "control", "The value of \"command\" has a line break as it is, after `cat <<'EOF' > a.py` and before `print(1)`: a JSON string cannot hold one." + after("command")],
+    ["a tab in an argument", naive("printf 'a\tb'"), "control", `The value of "command" has a tab as it is, after \`printf 'a\` and before \`b'"}}}\`: a JSON string cannot hold one.${after("command")}`],
+    ["a line break right at the start, before an empty line", args('{"text": "\n\nx"}'), "control", `The value of "text" has a line break as it is: a JSON string cannot hold one.${after("text")}`],
+    ["another control character", args('{"text": "a\u001b[0m"}'), "control", 'The value of "text" has the control character U+001B as it is, after `a` and before `[0m"}}}`: a JSON string cannot hold one. Write it as \\u001b.'],
+    ["a line break in a value deeper down, which cannot go after the JSON", args('{"edits": [{"text": "a\nb"}]}'), "control", 'The value of "text" has a line break as it is, after `a` and before `b"}]}}}`: a JSON string cannot hold one. Write each line break in a string as \\n and each tab as \\t.'],
+    ["a double quote in an argument", args('{"command": "echo "hi""}'), "quote", `The value of "command" ends at the double quote before \`hi""}}}\`: a double quote in the text ends the string there.${after("command")}`],
+    ["a double quote in a list", args('{"list": ["a "b""]}'), "quote", 'The value of "list" ends at the double quote before `b""]}}}`: a double quote in the text ends the string there. Write each double quote in the text as \\".'],
+    ["a comma left out", args('{"path": "a.js" "content": "x"}'), "form", 'A comma is missing before "content": write it there.'],
+    ["cut off in a string", '{"mcp_call": {"tool": "t", "arguments": {"command": "ls -la', "cut", `The call ends after \`...rguments": {"command": "ls -la\`, before its JSON is complete: no double quote closes the value of "command". It seems cut off in the middle.${after("command", "the whole call again, its text")}`],
+    ["cut off after a value", '{"mcp_call": {"tool": "t"\n', "cut", 'The call ends after `{"mcp_call": {"tool": "t"`, before its JSON is complete: 2 closing brackets are missing. It seems cut off in the middle. Write the whole call again, to its last closing brace.'],
+    ["cut off after a comma", '{"mcp_call": {"tool": "t",', "cut", 'The call ends after `{"mcp_call": {"tool": "t",`, before its JSON is complete: 2 closing brackets are missing. It seems cut off in the middle. Write the whole call again, to its last closing brace.'],
+    ["a closing brace too few", '{"mcp_call": {"tool": "t", "arguments": {}}', "cut", 'The call ends after `...{"tool": "t", "arguments": {}}`, before its JSON is complete: 1 closing bracket is missing. Write the whole call again, to its last closing brace.'],
+    ["a text begun before the JSON is closed", '{"mcp_call": {"tool": "t", "arguments": {"command": "<<END"\nls\nEND}}}', "text", 'The JSON is not closed before the text of "command" (<<END): write all its closing braces on the line of "<<END", then the text, then a line that is only END, with nothing after it.'],
+  ];
+  for (const [name, block, wrong, text] of cases)
+    it(`is told, with what to do: ${name}`, () => {
+      const p = problem(block);
+      assert.equal(p.error.replace(/^JSON\.parse cannot read the call: .+? in JSON at position \d+ \(line \d+ column \d+\)\. |^JSON\.parse cannot read the call: Unexpected end of JSON input\. /, ""), text);
+      assert.equal(p.wrong, wrong);
+    });
+
+  it("what it says to write is read, with the text whole", () => {
+    const text = "cat <<'EOF' > a.py\nprint(\"hi\")\nEOF";
+    assert.equal(commandOf(`{"mcp_call": {"tool": "run_command", "arguments": {"command": "<<END"}}}\n${text}\nEND`), text);
+  });
+
+  it("names what stands after the end word, instead of saying that there is no such line", () => {
+    const text = (end: string) => `${args('{"command": "<<END"}')}\necho hi\n${end}`;
+    const p = problem(text("END}}}"));
+    assert.equal(p.error, 'The text of "command" (<<END) has no line that is only END: `END}}}` has `}}}` after it. Write END alone on that line: the JSON is closed already, before the text.');
+    assert.equal(p.wrong, "text");
+    for (const end of ['END"}}}', "END}}}\n", "END;", "END }", 'END}}}\n{"mcp_call": {"tool": "a"}}']) assert.match(problem(text(end)).error, /has no line that is only END: `END/, end);
+    // of the text itself, not its end line
+    for (const end of ["END;\nSELECT 1", "END of it", "ENDS"]) assert.match(problem(text(end)).error, /has no line END after it in the code block, which ends with `/, end);
+    // a text that has such a line and its end line too is read as it is
+    assert.equal(commandOf(text("END;\nEND")), "echo hi\nEND;");
+  });
+
+  it("a word for each: an escape, and a call not in the shape asked for", () => {
+    assert.equal(problem(naive(String.raw`echo \$x`)).wrong, "escape");
+    assert.equal(problem('{"mcp_call": {"arguments": {}}}').wrong, "form");
   });
 });
 
@@ -566,7 +616,7 @@ describe("a text written as it is after the JSON", () => {
     assert.equal(missing.problems.length, 1, "what follows is its text, not calls");
     assert.match(
       missing.problems[0].error,
-      /^The text of "new_string" \(<<END\) has no line END after it in the code block: end it with a line that is only END\. If your text has a line that starts with ```, the code block ended there, before END: open the request block with four backticks \(````json\)/,
+      /^The text of "new_string" \(<<END\) has no line END after it in the code block, which ends with `\.\.\."tool": "a", "arguments": \{\}\}\}`: end it with a line that is only END\. If your text has a line that starts with ```, the code block ended there, before END: open the request block with four backticks \(````json\)/,
     );
     assert.match(parseCalls([`${head('{"new_string": "<<END"}')} x = 1\nEND`]).problems[0]?.error ?? "", /^The JSON of the request must end its line/);
     const plain = parseCalls([], `Here: ${head('{"new_string": "<<END"}')}\nx = 1\nEND`);
