@@ -66,22 +66,40 @@ cd myproject && npx local-mcp-bridge-server --home .gemini --instructions GEMINI
 
 `--home` and `--instructions` name Gemini's own folder in your home folder (`~/.gemini`, the one Gemini CLI uses) and its instruction file (see [Its own folder and instructions](#its-own-folder-and-instructions)). The server does not start without them: it prints how to start it and stops.
 
-The first start makes a config file with a random token and prints what the extension needs:
+The first start makes a config file with a random token and prints what goes where. The extension needs part 1; part 2 is for [an AI agent on the command line that asks the chat](#asked-by-an-ai-agent-on-the-command-line):
 
 ```
 local-mcp-bridge-server <version>
-  URL:    http://127.0.0.1:7341/mcp
-  Token:  3q2-...
-  Ask:    http://127.0.0.1:7341/ask (for an AI agent on the command line that asks the chat: another MCP server with the same token)
-  Config: /home/you/.config/local-mcp-bridge-server/config.json (new)
-  Perf:   /home/you/.config/local-mcp-bridge-server/perf.log (when the extension's performance log is on)
-  Folder: /home/you/myproject (the working folder: commands start here, and relative paths)
-  Files:  their names go to the AI at the start of each conversation (--no-file-list: not)
-  Tools:  run_command, read_file, edit_file, list_directory
-  Home:   /home/you/.gemini (the AI's own folder: --home; its instruction file: GEMINI.md)
-  Told:   /home/you/.gemini/GEMINI.md (the AI's instruction files go to it, with what they import)
-  Skills: 3 in /home/you/.gemini/skills, 0 in /home/you/myproject/.gemini/skills (their names and descriptions go to the AI)
-  Hooks:  none (--hooks <file or folder>: hooks the AI is told to keep)
+
+1. The AI of the chat page (Gemini) uses this computer
+   In Chrome, right-click the Gemini MCP Bridge icon > Options, and enter:
+   URL:    http://127.0.0.1:7341/mcp
+   Token:  3q2-...
+   Tools:  run_command, read_file, edit_file, list_directory
+
+2. An AI in the terminal (Claude Code) asks the chat page
+   For Claude Code, run this in your project's folder:
+
+   claude mcp add --transport http web-chat http://127.0.0.1:7341/ask --header "Authorization: Bearer 3q2-..."
+
+   For another MCP client, add a server of type HTTP:
+   URL:    http://127.0.0.1:7341/ask
+   Header: Authorization: Bearer 3q2-...
+   Tools:  ask_web_chat
+   Needs:  the extension 0.15.0 or later, and in the chat's tab, under its
+           corner button, "Let programs on this computer write here" on
+
+From another computer, or through a forwarded port: the same with that address and port.
+
+3. This server's own settings (nothing to enter anywhere)
+   Config: /home/you/.config/local-mcp-bridge-server/config.json (new)
+   Perf:   /home/you/.config/local-mcp-bridge-server/perf.log (the extension's performance log, when it is on)
+   Folder: /home/you/myproject (the working folder: commands start here, and relative paths)
+   Files:  their names go to the AI at the start of each conversation (--no-file-list: not)
+   Home:   /home/you/.gemini (the AI's own folder; its instruction file: GEMINI.md)
+   Told:   /home/you/.gemini/GEMINI.md (go to the AI, with what they import)
+   Skills: 3 in /home/you/.gemini/skills, 0 in /home/you/myproject/.gemini/skills (their names and descriptions go to the AI)
+   Hooks:  none (--hooks <file or folder>: hooks the AI is told to keep)
 ```
 
 Leave this window open while you use Gemini: the server runs as long as the window does, and every call shows up there.
@@ -137,7 +155,7 @@ A conversation already going gets all this with your next message. When an instr
 An AI agent on your computer (Claude Code, for example) can ask the chat in a tab and get its answer, with local-mcp-bridge-server 0.17.0 or later. It is off until you turn it on, tab by tab:
 
 1. Click the corner button and turn on **Let programs on this computer write here**. *Programs may write* then stands beside the corner button, for as long as it is on. A click on it ends it; so does turning the extension off in the tab, or closing the tab. It stays on when you reload the page. While it is on, Chrome does not take the tab out of memory by itself (Memory Saver).
-2. Add the server to the agent, once. For Claude Code, with the token the server printed:
+2. Add the server to the agent, once. For Claude Code, run the command the server printed (part 2 of its first lines; `local-mcp-bridge-server token` shows it again):
 
    ```bash
    claude mcp add --transport http web-chat http://127.0.0.1:7341/ask --header "Authorization: Bearer <token>"
