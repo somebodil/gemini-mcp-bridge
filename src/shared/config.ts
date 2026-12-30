@@ -176,8 +176,8 @@ export type PerfServer = { ok: true; file: string } | { ok: false; why: "none" |
 /** From the service worker to a tab's page script: "ping" is answered "pong"; "deactivate" stops it. */
 export type TabRequest = { type: "ping" } | { type: "deactivate" };
 
-/** `approved`: the user pressed Run for this very call. The service worker runs an "ask" tool only then. */
-export type PortRequest = { type: "call"; tool: string; arguments: Record<string, unknown>; approved: boolean } | { type: "ping" };
+/** `approved`: the user pressed Run for this very call, of this very tool. The service worker runs an "ask" tool only then. */
+export type PortRequest = { type: "call"; tool: string; arguments: Record<string, unknown>; approved?: ToolId } | { type: "ping" };
 
 /** The answer to a call. `needsApproval`: the tool is "ask" (the page's list was out of date); nothing ran. */
 export interface CallReply {

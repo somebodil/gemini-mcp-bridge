@@ -26,6 +26,9 @@ export const TOOLS: Tool[] = [
 
 const text = (t: string, isError = false): CallToolResult => ({ content: [{ type: "text", text: t }], ...(isError ? { isError: true } : {}) });
 
+/** The endpoint for the answers of chats (asking.ts). */
+export type Answers = Pick<Asking, "server">;
+
 export interface Folders {
   /** Where a path of the file tools that starts with ~ goes (the harness's folder), instead of the home folder of this computer. */
   home?: string;
@@ -121,7 +124,7 @@ export interface TestServer {
 
 /** `asking`: it takes the answers of a chat to programs (as a server before that does not, without it). `name`: the server's name in its answer to initialize (the extension sends the performance log only to
  * local-mcp-bridge-server). */
-export async function startTestServer(opts: { token?: string; sessions?: boolean; name?: string; asking?: Asking } & Folders = {}): Promise<TestServer> {
+export async function startTestServer(opts: { token?: string; sessions?: boolean; name?: string; asking?: Answers } & Folders = {}): Promise<TestServer> {
   const folders: Folders = { home: opts.home, work: opts.work, note: opts.note };
   const sessions = new Map<string, StreamableHTTPServerTransport>();
   const calls: string[] = [];

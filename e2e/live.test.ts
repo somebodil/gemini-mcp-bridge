@@ -116,7 +116,8 @@ describe("real Gemini, Korean, with approvals", { skip: !live && "set GMB_LIVE=1
     let clicks = 0;
     try {
       for (let i = 0; i < 4 && !(await answered()); i++) {
-        const run = page.locator("gmb-card").last().getByRole("button", { name: "실행", exact: true });
+        // two calls in one reply wait one after the other: the first card has the button then, not the last
+        const run = page.locator("gmb-card").getByRole("button", { name: "실행", exact: true }).first();
         const next = await Promise.race([
           run.waitFor({ timeout: 120_000 }).then(() => "ask" as const),
           page.waitForFunction((w) => [...document.querySelectorAll("model-response")].some((r) => (r as HTMLElement).innerText.includes(w)), word, { timeout: 120_000 }).then(() => "done" as const),

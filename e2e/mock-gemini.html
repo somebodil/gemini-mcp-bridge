@@ -77,8 +77,8 @@
         ed.innerHTML = "<p><br></p>";
         model = "";
         addQuery(text);
-        // a new chat gets an id of its own (the first one 0123456789abcdef)
-        if (!/\/[0-9a-f]{8,}$/.test(location.pathname)) history.pushState({}, "", `${HOME}/0123456789abcde${(15 + window.__chatGen).toString(16)}`);
+        // a new chat gets an id of its own (the first one 0123456789abcdef; in another tab, window.__tab says which)
+        if (!/\/[0-9a-f]{8,}$/.test(location.pathname)) history.pushState({}, "", `${HOME}/${window.__tab ?? "0"}123456789abcde${(15 + window.__chatGen).toString(16)}`);
         sb.classList.replace("submit", "stop");
         // the extension's test message (learning the page) gets the code block it asks for, as Gemini
         const test = text.match(/"gmb_test":\s*"([^"]+)"/);

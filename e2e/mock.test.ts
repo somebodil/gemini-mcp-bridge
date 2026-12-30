@@ -590,26 +590,28 @@ describe("approval cannot be skipped", () => {
     const page = await h.context.newPage();
     try {
       await page.goto(`chrome-extension://${id}/options.html`);
-      const viaPort = (approved: boolean, tool = "run_command") =>
+      /** `approved`: the server of the tool the user approved. */
+      const viaPort = (approved?: string, tool = "run_command") =>
         page.evaluate(
           ([a, n]) =>
             new Promise<{ ok: boolean; needsApproval?: boolean; text: string }>((resolve) => {
               const port = chrome.runtime.connect({ name: "call" });
               port.onMessage.addListener((r: { ok: boolean; needsApproval?: boolean; text: string }) => resolve(r));
-              port.postMessage({ type: "call", tool: n, arguments: { command: "echo via-port" }, approved: a });
+              port.postMessage({ type: "call", tool: n, arguments: { command: "echo via-port" }, ...(a ? { approved: { serverId: a, original: n, name: n, fullName: `${a}__${n}` } } : {}) });
             }),
           [approved, tool] as const,
         );
-      const refused = await viaPort(false);
+      const refused = await viaPort();
       assert.equal(refused.needsApproval, true);
+      assert.match((await viaPort("another")).text, /another MCP server/);
       assert.deepEqual(h.calls, []);
-      assert.match((await viaPort(true)).text, /via-port/);
+      assert.match((await viaPort("local")).text, /via-port/);
       await h.setSettings({ policies: { run_command: "off" } });
-      const off = await viaPort(true);
+      const off = await viaPort("local");
       assert.equal(off.ok, false);
       assert.match(off.text, /no tool named "run_command"/);
       await h.setSettings({ policies: { run_command: "auto" } });
-      assert.match((await viaPort(false)).text, /via-port/);
+      assert.match((await viaPort()).text, /via-port/);
       h.calls.length = 0;
     } finally {
       await page.close();

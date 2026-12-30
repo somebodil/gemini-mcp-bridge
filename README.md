@@ -259,7 +259,7 @@ Read this before you use it: tools run by themselves unless you say otherwise.
 
 ## Options
 
-- **MCP servers:** any number of them, each with a URL and an optional token (sent as `Authorization: Bearer`). If two servers have a tool of the same name, the server's name goes in front of it; what you chose for the tool (*Auto*, *Ask*, *Off*) stays with it under either name.
+- **MCP servers:** any number of them, each with a URL and an optional token (sent as `Authorization: Bearer`). If two servers have a tool of the same name, the server's name goes in front of it; what you chose for the tool (*Auto*, *Ask*, *Off*) stays with it under either name. *Run* on a card is for the tool of the server the card was about: if the name has gone to another server's tool meanwhile, the call does not run, and the AI is told to call again.
 - **Tools:** *Auto* (as every tool starts: it runs by itself), *Ask* (it waits for your **Run**) or *Off* for each tool. Gemini is not told about tools that are off.
 - **Behavior:**
     - Send the results by itself, or leave them in the input box.

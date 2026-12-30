@@ -2,12 +2,12 @@
 // bridge on and off per tab. The page script cannot reach 127.0.0.1 itself: the page's own rules apply to it.
 
 import { ANSWER_PORT, answerUrl, type AnswerRequest } from "../shared/answer.ts";
-import type { BridgeState, CallReply, PerfServer, PortRequest, Request, ServerConfig, ServerState, Settings, TabRequest } from "../shared/config.ts";
+import type { BridgeState, CallReply, PerfServer, PortRequest, Request, ServerConfig, ServerState, Settings, TabRequest, ToolId } from "../shared/config.ts";
 import { loadSettings, PERF_LINES_KEY, PERF_SERVER_KEY, updateSettings } from "../shared/config.ts";
 import { TEST_BUILD } from "../shared/dom.ts";
 import type { ToolInfo } from "../shared/protocol.ts";
 import { failed, problem, problemOnce } from "../shared/report.ts";
-import { alwaysAllow, exposeTools, noSuchTool, policyOf } from "../shared/tools.ts";
+import { alwaysAllow, exposeTools, noSuchTool, policyOf, sameTool } from "../shared/tools.ts";
 import { Answerer, type AnswerServer } from "./answer.ts";
 import { McpClient, McpError, resultToText } from "./mcp-client.ts";
 
@@ -160,7 +160,7 @@ async function getState(refresh: boolean, withHidden: boolean): Promise<BridgeSt
  * Runs one call. The policy is checked here, from the settings as they are now, whatever the page believed: an
  * "ask" tool runs only with the user's approval of this call, an "off" or unknown tool never.
  */
-async function callTool(name: string, args: Record<string, unknown>, approved: boolean, signal: AbortSignal): Promise<CallReply> {
+async function callTool(name: string, args: Record<string, unknown>, approved: ToolId | undefined, signal: AbortSignal): Promise<CallReply> {
   const started = Date.now();
   /** What the console line of a failed call says besides its text: where it went, with what time limit, when. */
   const context: Record<string, unknown> = { startedAt: new Date(started).toISOString() };
@@ -189,6 +189,8 @@ async function callTool(name: string, args: Record<string, unknown>, approved: b
   // or Off)
   const policy = policyOf(await loadSettings(), tool);
   if (policy === "off") return reply(false, noSuchTool(name, exposed.visible.filter((t) => t.name !== name).map((t) => t.name)));
+  // the name may have gone to another server's tool while the card waited (one server turned off, the other on)
+  if (approved && !sameTool(approved, tool)) return reply(false, `Not run: ${name} is now a tool of another MCP server than the one the user approved the call for. Call it again if it is still what you want.`);
   if (policy !== "auto" && !approved) return reply(false, "This tool needs the user's approval.", true);
   const c = conns.get(tool.serverId);
   if (!c) return reply(false, `The MCP server that has ${name} is not connected now, so the call did not run. Tell the user (the local server is started with: ${START_SERVER}), and call again when they say it runs.`);
@@ -545,7 +547,7 @@ chrome.runtime.onConnect.addListener((port) => {
         problem(`The result of ${msg.tool} could not be passed to the page (it went away).`, e);
       }
     };
-    callTool(msg.tool, msg.arguments ?? {}, msg.approved === true, ctrl.signal).then(send, (e: unknown) => {
+    callTool(msg.tool, msg.arguments ?? {}, msg.approved, ctrl.signal).then(send, (e: unknown) => {
       problem(`${msg.tool} failed in the extension.`, e);
       send({ ok: false, text: `The extension failed: ${String(e)}`, durationMs: 0 });
     });

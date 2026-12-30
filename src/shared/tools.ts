@@ -42,6 +42,9 @@ function own<T>(record: Record<string, T>, key: string): T | undefined {
   return Object.hasOwn(record, key) ? record[key] : undefined;
 }
 
+/** One tool of one server, whatever names it goes by. */
+export const sameTool = (a: ToolId, b: ToolId): boolean => a.serverId === b.serverId && a.original === b.original;
+
 /** The tool's entry in `toolPolicies`: the same however many servers have a tool of its name. */
 const policyKey = (tool: ToolId) => `${tool.serverId}\n${tool.original}`;
 

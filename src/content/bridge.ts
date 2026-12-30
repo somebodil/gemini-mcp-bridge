@@ -6,7 +6,7 @@
 // Where the user lets programs on the computer write (programs.ts), their messages go the same way, and the last reply
 // goes back to them.
 
-import { DEFAULT_SETTINGS, type BridgeState, type CallReply, type ExposedTool, type Request } from "../shared/config.ts";
+import { DEFAULT_SETTINGS, type BridgeState, type CallReply, type ExposedTool, type Request, type ToolId } from "../shared/config.ts";
 import { t } from "../shared/i18n.ts";
 import {
   buildInstructions,
@@ -292,7 +292,7 @@ export function startBridge(page: Page): () => void {
   }
 
   /** One call to the service worker (port.ts); not from a script the extension left behind. */
-  function callTool(tool: string, args: Record<string, unknown>, approved: boolean, signal: AbortSignal): Promise<CallReply> {
+  function callTool(tool: string, args: Record<string, unknown>, approved: ToolId | undefined, signal: AbortSignal): Promise<CallReply> {
     if (!signal.aborted && !alive()) return Promise.resolve(notRun("The browser extension was reloaded, so the call did not run. Tell the user to reload this page; then call again."));
     return callOverPort(tool, args, approved, signal);
   }
@@ -661,7 +661,7 @@ export function startBridge(page: Page): () => void {
       row.set("error", { output: text });
       return { tool: call.tool, ok: false, text };
     }
-    const known = tool;
+    let known = tool;
     // the arguments against what the tool says it takes: a call that does not fit is not sent, as one JSON.parse cannot read
     const unfit = schemaErrors(known, call.arguments);
     if (unfit) {
@@ -670,7 +670,7 @@ export function startBridge(page: Page): () => void {
       row.set("error", { output: text });
       return { tool: call.tool, ok: false, text };
     }
-    let approved = false;
+    let approved: ToolId | undefined;
     const ask = async (): Promise<Outcome | null> => {
       setFlow({ stage: "asking", at: Date.now(), tool: call.tool, i, n });
       const decision = await row.ask(signal);
@@ -678,14 +678,14 @@ export function startBridge(page: Page): () => void {
         row.set("denied");
         return { tool: call.tool, ok: false, text: signal.aborted ? "Not run: the user left the conversation or turned the tools off." : "The user declined this call. Do not call it again unless they ask: go on without it, or ask them what they want instead." };
       }
+      const { serverId, original, name, fullName } = known;
+      approved = { serverId, original, name, fullName };
       if (decision === "always") {
         known.policy = "auto";
-        const { serverId, original, name, fullName } = known;
-        void send<boolean>({ type: "alwaysAllow", tool: { serverId, original, name, fullName } }).then((ok) => {
-          if (ok === false) problem(`Could not keep "Always allow" for ${known.name}: the settings were not saved.`);
+        void send<boolean>({ type: "alwaysAllow", tool: approved }).then((ok) => {
+          if (ok === false) problem(`Could not keep "Always allow" for ${name}: the settings were not saved.`);
         });
       }
-      approved = true;
       return null;
     };
     if (known.policy !== "auto") {
@@ -696,11 +696,13 @@ export function startBridge(page: Page): () => void {
     setFlow({ stage: "running", at: Date.now(), tool: call.tool, i, n });
     let r = await callTool(call.tool, call.arguments, approved, signal);
     if (r.needsApproval) {
-      // the tool was set to "ask" after the page's list was fetched
+      // the tool was set to "ask" after the page's list was fetched, or is another server's by now
+      await refreshState();
+      known = state?.tools.find((x) => x.name === call.tool) ?? known;
       const refused = await ask();
       if (refused) return refused;
       row.set("running");
-      r = await callTool(call.tool, call.arguments, true, signal);
+      r = await callTool(call.tool, call.arguments, approved, signal);
     }
     // the error as the MCP server or the extension gave it, with what was sent (a cancelled call is no error)
     if (!r.ok && !signal.aborted) problem(`${call.tool} failed (${r.durationMs} ms): ${r.text}`, { arguments: call.arguments });

@@ -5,6 +5,7 @@ import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { CallToolRequestSchema, type CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 
 type Told = { chat: string; state?: string; title?: string; site?: string; working_on?: string; new_chat?: boolean; stops?: boolean; waits_for?: string; stopping?: boolean; wait_seconds?: number; leaving?: boolean };
+type Replied = { id: string; text: string; is_error?: boolean; stopped?: boolean; in_chat?: boolean; note?: string };
 type Reply = { text: string; isError: boolean; stopped?: boolean; inChat?: boolean; note?: string };
 type Waited = { message?: { id: string; from: string; text: string; new_chat?: boolean; opened?: boolean }; cancelled?: string; stop?: string };
 
@@ -79,20 +80,40 @@ export class Asking {
     });
   }
 
+  /** What became of the message: true once it is taken. */
+  private reply(a: Replied): boolean {
+    if (this.refuse) {
+      this.refuse--;
+      return false;
+    }
+    this.answers.get(a.id)?.({ text: a.text, isError: a.is_error === true, ...(a.stopped ? { stopped: true, inChat: a.in_chat, ...(a.note ? { note: a.note } : {}) } : {}) });
+    this.answers.delete(a.id);
+    return true;
+  }
+
   /** The MCP server behind one request. */
-  server(): Server {
+  server(of: (chat: string) => Asking = () => this): Server {
     const s = new Server({ name: "test-server", version: "1.0.0" }, { capabilities: { tools: {} } });
     s.setRequestHandler(CallToolRequestSchema, async (req, extra): Promise<CallToolResult> => {
-      const args = (req.params.arguments ?? {}) as unknown as Told & { id: string; text: string; is_error?: boolean; stopped?: boolean; in_chat?: boolean; note?: string };
-      if (req.params.name === "wait_for_message") return { content: [{ type: "text", text: JSON.stringify(await this.wait(args, extra.signal)) }] };
-      if (this.refuse) {
-        this.refuse--;
-        throw new Error("not now");
-      }
-      this.answers.get(args.id)?.({ text: args.text, isError: args.is_error === true, ...(args.stopped ? { stopped: true, inChat: args.in_chat, ...(args.note ? { note: args.note } : {}) } : {}) });
-      this.answers.delete(args.id);
+      const args = (req.params.arguments ?? {}) as unknown as Told & Replied;
+      const chat = of(args.chat);
+      if (req.params.name === "wait_for_message") return { content: [{ type: "text", text: JSON.stringify(await chat.wait(args, extra.signal)) }] };
+      if (!chat.reply(args)) throw new Error("not now");
       return { content: [{ type: "text", text: "Passed on." }] };
     });
     return s;
+  }
+}
+
+/** The same for several chats at once, each with its own `Asking`, by the id the extension gives it. */
+export class AskingMany {
+  readonly chats = new Map<string, Asking>();
+
+  server(): Server {
+    return new Asking().server((id) => {
+      const chat = this.chats.get(id) ?? new Asking();
+      this.chats.set(id, chat);
+      return chat;
+    });
   }
 }
