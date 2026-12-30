@@ -11,12 +11,11 @@ import type { Settings } from "../src/shared/config.ts";
 import type { Layout } from "../src/shared/layouts.ts";
 import { MARK } from "../src/shared/protocol.ts";
 import { Asking } from "./asking.ts";
+import { HOME, read, serveEnterprise, SITE } from "./enterprise-page.ts";
 import { auto, startHarness, type Harness } from "./harness.ts";
 import { box, closeResults, enterpriseEditor, learnEnterprise } from "./learning.ts";
 
 const page = (name: string) => readFileSync(join(import.meta.dirname, name), "utf8");
-const SITE = "https://vertexaisearch.cloud.google.com";
-const HOME = "/home/cid/8f3e2d1a";
 
 let h: Harness;
 let asking: Asking;
@@ -25,7 +24,7 @@ before(async () => {
   asking = new Asking();
   h = await startHarness({ asking });
   await h.context.route("https://gemini.google.com/**", (route) => route.fulfill({ contentType: "text/html", body: page("mock-gemini.html") }));
-  await h.context.route(`${SITE}/**`, (route) => route.fulfill({ contentType: "text/html", body: page("mock-enterprise.html") }));
+  await serveEnterprise(h.context);
 });
 after(async () => {
   await h?.close();
@@ -88,7 +87,7 @@ async function withChat(opts: { newChat?: string; at?: string; settings?: Partia
   }
 }
 
-const isFirst = (message: string, text: string) => assert.ok(message.startsWith(MARK.instructions) && message.endsWith(`[Claude Code] ${text}`), `${message.slice(0, 60)} ... ${message.slice(-60)}`);
+const isFirst = (message: string, text: string) => assert.ok((message.startsWith(MARK.instructions) || read(message).codes[0]?.startsWith(MARK.instructions)) && read(message).text.endsWith(`[Claude Code] ${text}`), `${message.slice(0, 60)} ... ${message.slice(-60)}`);
 const reloaded = (p: Page) => p.evaluate(() => !(window as unknown as MockWindow).__mark);
 
 describe("a program asks Gemini in a new chat", () => {
@@ -236,7 +235,7 @@ describe("a program asks a learned page in a new chat", () => {
       assert.equal(await turns(p), 1);
       assert.equal(await chip(p).count(), 1);
       assert.equal((await asking.ask("More")).text, "And on.");
-      assert.equal((await sent(p))[2], "[Claude Code] More");
+      assert.equal(read((await sent(p))[2]).text, "[Claude Code] More");
       assert.equal(await turns(p), 2);
     }));
 

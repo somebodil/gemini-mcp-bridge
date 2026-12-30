@@ -472,7 +472,7 @@ export function startBridge(page: Page): () => void {
 
   /** Puts `front` at the start of the input box; false, with a notice, when the page's editor did not take it. */
   async function putInFront(front: Front): Promise<boolean> {
-    page.insertAtStart(`${front.parts.join("\n\n")}\n\n`);
+    await page.insertAtStart(`${front.parts.join("\n\n")}\n\n`);
     // an editor may turn the text down (or take it a moment later): then nothing went along, and results wait on
     const inBox = () => letters(page.editorText()).includes(letters(front.parts[0]).slice(0, 40));
     if (!inBox()) await sleep(200);
@@ -741,7 +741,7 @@ export function startBridge(page: Page): () => void {
     const draft = page.editorText();
     flow = null;
     if (state && !state.behavior.autoSend) {
-      page.replaceText(draft ? `${message}\n\n${draft}` : message);
+      await page.replaceText(draft ? `${message}\n\n${draft}` : message);
       boxed = message;
       notice = { kind: "inBox", text: t("resultsInBox") };
       render();
@@ -773,13 +773,14 @@ export function startBridge(page: Page): () => void {
     notice = null;
     setFlow({ stage: "sending", at: Date.now() });
     const text = draft ? `${message}\n\n${draft}` : message;
-    page.replaceText(text);
-    page.expect(text);
     // an Enter of the user's meanwhile would send a second time
     holding = true;
     let ok = false;
     try {
-      ok = await page.submit();
+      await page.replaceText(text);
+      page.expect(text);
+      // a stop while the text went in
+      ok = !halting && (await page.submit());
     } finally {
       holding = false;
     }
@@ -790,7 +791,7 @@ export function startBridge(page: Page): () => void {
       // stopped before they went out: the box is the user's again
       flow = null;
       page.unexpect();
-      if (draft) page.replaceText(draft);
+      if (draft) await page.replaceText(draft);
       else page.clear();
     } else {
       flow = null;
@@ -833,7 +834,7 @@ export function startBridge(page: Page): () => void {
       // the user began to write while the tools were listed
       if (page.writing() || userWrites() || !wanted()) return "held";
       if (first && !page.empty()) return "notEmpty";
-      page.replaceText([...front.parts, text].join("\n\n"));
+      await page.replaceText([...front.parts, text].join("\n\n"));
       const end = letters(text).slice(-40);
       const inBox = () => letters(page.editorText()).endsWith(end);
       if (!inBox()) await sleep(200);

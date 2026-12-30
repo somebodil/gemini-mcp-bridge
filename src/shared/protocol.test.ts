@@ -45,7 +45,7 @@ describe("instructions", () => {
     // asks for requests to the user's helper, and shows one exchange with a tool that exists
     assert.match(s, /You cannot access my computer, but I can/);
     // a long result is cut in the middle, and the rule says so before it happens, with the size of a message
-    assert.match(s, /\n- One results message holds at most 20,000 characters, shared by the results in it\. A result longer than its share is cut in the middle: its start and its end stay, and a line "\.\.\.\[ N characters cut from the middle \.\.\.\]" stands for what is missing\. Never guess what was cut/);
+    assert.match(s, /\n- One results message holds at most 20,000 characters\. When its results do not fit, the longest are cut in the middle, and the short ones stay whole\. Of a result that is cut, the start and the end stay, and a line "\.\.\.\[ N characters cut from the middle \.\.\.\]" stands for what is missing\. Never guess what was cut/);
     assert.match(buildInstructions([readFile], [], 5000), /holds at most 5,000 characters/);
     // the limit of calls per reply is told before the AI runs into it
     assert.match(s, /- One request per code block\. Several blocks in one reply are run in order, at most 10 per reply: blocks after the 10th are not run/);
@@ -192,13 +192,71 @@ describe("results", () => {
     assert.equal(summarizeResults(s), "a ✓ · b ✗");
   });
 
+  it("keeps short results whole and shares the rest among the long ones", () => {
+    const of = (...lengths: number[]) => lengths.map((n) => ({ tool: "t", ok: true, text: "x".repeat(n) }));
+    // what each result shows of its text
+    const kept = (max: number, ...lengths: number[]) => {
+      const lines = formatResults(of(...lengths), max).split("\n");
+      const sizes: number[] = [];
+      for (const l of lines) {
+        if (l.startsWith("#")) sizes.push(0);
+        else if (/^x+$/.test(l)) sizes[sizes.length - 1] += l.length;
+      }
+      return sizes;
+    };
+    // ten calls in one message: one long output takes nothing from the nine short ones
+    assert.deepEqual(kept(50_000, 6800, 200, 90_000, 300, 6800, 100, 100, 100, 100, 100), [6800, 200, 35_400, 300, 6800, 100, 100, 100, 100, 100]);
+    // the order of the results stays; two long ones get the same
+    assert.deepEqual(kept(10_000, 9000, 1000, 9000), [4500, 1000, 4500]);
+    // all fit, exactly; one character more is cut
+    assert.deepEqual(kept(3000, 1000, 1000, 1000), [1000, 1000, 1000]);
+    assert.deepEqual(kept(3000, 1000, 1000, 1001), [1000, 1000, 1000]);
+    // the floor
+    assert.deepEqual(kept(500, ...Array<number>(10).fill(5000)), Array<number>(10).fill(100));
+    // never more than a message holds, whatever the lengths
+    for (let i = 0; i < 200; i++) {
+      const lengths = Array.from({ length: 1 + (i % 10) }, (_, k) => 1 + ((i * 7919 + k * 104_729) % 30_000));
+      const sizes = kept(20_000, ...lengths);
+      const total = lengths.reduce((a, b) => a + b, 0);
+      const sum = sizes.reduce((a, b) => a + b, 0);
+      assert.ok(total <= 20_000 ? sum === total : sum <= 20_000 && sum > 20_000 - 10, `${lengths.join()} -> ${sizes.join()}`);
+    }
+  });
+
+  it("names the lines that were cut out of a file, and how to read them", () => {
+    const file = (from: number, to: number, line = "a line of the file") => Array.from({ length: to - from + 1 }, (_, i) => `${String(from + i).padStart(4)}\t${line}`).join("\n");
+    const read = (text: string, max: number, tool = "read_file") => formatResults([{ tool, ok: true, text }], max);
+    // what is there, what is named as missing: together the whole file, no line twice
+    const check = (text: string, max: number, first: number, last: number) => {
+      const s = read(text, max);
+      const m = /\.\.\.\[[\d,]+ characters cut from the middle to fit this message: lines (\d+) to (\d+)\. Read them with "offset": (\d+), "limit": (\d+)(, then on from there)?\]/.exec(s);
+      assert.ok(m, s.slice(0, 300));
+      const [from, to, offset, limit] = m.slice(1, 5).map(Number);
+      assert.equal(offset, from);
+      const shown = [...s.matchAll(/^\s*(\d+)\ta line of the file$/gm)].map((x) => Number(x[1]));
+      const missing = Array.from({ length: to - from + 1 }, (_, i) => from + i);
+      assert.deepEqual([...shown.filter((n) => n < from), ...missing, ...shown.filter((n) => n > to)], Array.from({ length: last - first + 1 }, (_, i) => first + i));
+      // the part it asks for fits into a message
+      assert.equal(read(file(from, from + limit - 1), max).includes("...["), false);
+      assert.equal(limit < to - from + 1, m[5] !== undefined);
+    };
+    check(file(1, 500), 6000, 1, 500);
+    check(file(1, 500), 1000, 1, 500);
+    check(`[lines 201-900 of 2000]\n${file(201, 900)}`, 5000, 201, 900);
+    // only for a file read by line numbers: a command's output may look the same, and other tools take no offset
+    assert.match(read(file(1, 500), 1000, "run_command"), /to fit this message\]/);
+    assert.match(read("x\n".repeat(5000), 1000), /to fit this message\]/);
+    // one line longer than a message: reading it again would not help
+    assert.match(read(`   1\t${"y".repeat(50_000)}`, 1000), /to fit this message\]/);
+  });
+
   it("splits the budget among the outcomes", () => {
     const s = formatResults(
       [
         { tool: "a", ok: true, text: "x".repeat(5000) },
         { tool: "b", ok: true, text: "" },
       ],
-      4000,
+      2011,
     );
     assert.match(s, /\nx{1000}\n\.\.\.\[3,000 characters cut from the middle to fit this message\]\nx{1000}\n```/);
     assert.match(s, /\(no output\)/);

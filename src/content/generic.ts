@@ -53,6 +53,7 @@ import {
   type Progress,
 } from "./page.ts";
 import { timed } from "./perf.ts";
+import { isProseMirror, lastPart, writeMessage } from "./prosemirror.ts";
 import { textOf } from "./text.ts";
 import { EXPECT_IDLE_MS, SEND_TRY_MS, SEND_WAIT_MS, SIGN_MAX_MS, signHolds, UNPROVEN_SIGN_MS, waitedOut } from "./waiting.ts";
 import { Card } from "./ui.ts";
@@ -526,17 +527,19 @@ export class GenericPage implements Page {
     return ed ? valueOf(ed) : "";
   }
 
-  insertAtStart(text: string): boolean {
+  async insertAtStart(text: string): Promise<boolean> {
     const ed = this.editor();
     if (!ed) return false;
+    if (isProseMirror(ed)) return writeMessage(ed, text, false);
     ed.focus();
     caretToStart(ed);
     return typeText(ed, text);
   }
 
-  replaceText(text: string): boolean {
+  async replaceText(text: string): Promise<boolean> {
     const ed = this.editor();
     if (!ed) return false;
+    if (isProseMirror(ed)) return writeMessage(ed, text, true);
     ed.focus();
     selectAllIn(ed);
     return typeText(ed, text);
@@ -782,7 +785,11 @@ export class GenericPage implements Page {
   expect(text: string, given?: string): void {
     this.after = null;
     const mine = this.turns().flatMap((x) => (x.mine ? [x.el] : []));
-    this.lastTail = letters(text).slice(-60);
+    // a box with code blocks holds the message without their fences, and so does the page once it went out
+    const ed = this.editor();
+    const inBlocks = ed && isProseMirror(ed) && ed.querySelector("pre") ? ed : null;
+    if (inBlocks) text = valueOf(inBlocks);
+    this.lastTail = ((inBlocks && letters(lastPart(inBlocks))) || letters(text)).slice(-60);
     this.tails = [...this.tails.slice(-2), this.lastTail];
     const end = (text.trim().split("\n").at(-1) ?? "").trim().slice(-40);
     this.expecting = {

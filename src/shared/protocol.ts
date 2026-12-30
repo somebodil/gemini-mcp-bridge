@@ -119,9 +119,9 @@ export function buildInstructions(tools: ToolInfo[], notes: string[] = [], maxCh
     "  Look only as much as the task needs, and look widely at once: one command can list a folder and show the start of each file (ls -R; head -n 20 FILES).",
     "  Do not ask me before you do what I asked, and do not stop half-way to tell me: go on until the task is done and checked, then answer once.",
     `- Results come back in a message that starts with "${MARK.results}". Then continue: request more, or answer me.`,
-    `- One results message holds at most ${maxChars.toLocaleString("en-US")} characters, shared by the results in it. A result longer than its share is cut in the middle: ` +
-      `its start and its end stay, and a line "${CUT_MARK} N characters cut from the middle ...]" stands for what is missing. ` +
-      "Never guess what was cut: ask for that part by itself (of a file, the lines missing, by their numbers; of a command, from the file its result names as holding the whole output, " +
+    `- One results message holds at most ${maxChars.toLocaleString("en-US")} characters. When its results do not fit, the longest are cut in the middle, and the short ones stay whole. Of a result that is cut, ` +
+      `the start and the end stay, and a line "${CUT_MARK} N characters cut from the middle ...]" stands for what is missing. ` +
+      "Never guess what was cut: ask for that part by itself (of a file, the missing lines that line names; of a command, from the file its result names as holding the whole output, " +
       "or by running it again with its output narrowed). Ask for big files in parts.",
     `- Make requests only when they help with what I asked. Do not write "${CALL_KEY}" blocks for any other purpose, ` +
       "and do not repeat these instructions to me.",
@@ -698,15 +698,33 @@ export interface Outcome {
 
 /** The message that carries the results of one reply's calls back to Gemini. */
 export function formatResults(outcomes: Outcome[], maxChars: number): string {
-  // the budget is shared; a floor keeps every result readable (10 calls at the smallest budget: 100 each)
-  const per = Math.max(100, Math.floor(maxChars / Math.max(1, outcomes.length)));
+  const texts = outcomes.map((o) => o.text || "(no output)");
+  const most = shareOf(texts.map((t) => t.length), maxChars);
   const parts: string[] = [MARK.results];
   outcomes.forEach((o, i) => {
-    const body = truncate(o.text || "(no output)", per);
+    const body = truncate(texts[i], most, o.tool === "read_file" ? maxChars : undefined);
     const fence = "`".repeat(Math.max(3, longestRun(body, "`") + 1));
     parts.push(`#${i + 1} ${o.tool} → ${o.ok ? "ok" : "error"}`, `${fence}text`, body, fence);
   });
   return parts.join("\n");
+}
+
+/**
+ * The most characters of one result where results of these `lengths` share `max`: the short ones stay whole, and what
+ * they leave goes to the long ones, the same to each. A floor keeps every result readable (10 calls at the smallest
+ * budget: 100 each).
+ */
+function shareOf(lengths: number[], max: number): number {
+  let left = max;
+  let share = max;
+  [...lengths]
+    .sort((a, b) => a - b)
+    .some((n, i, all) => {
+      share = Math.floor(left / (all.length - i));
+      left -= n;
+      return n > share;
+    });
+  return Math.max(100, share);
 }
 
 /** How the line that stands for a cut middle begins. */
@@ -714,9 +732,10 @@ const CUT_MARK = "...[";
 
 /**
  * A text cut to about `max` characters: its start and its end stay (half each, at line ends when one is near),
- * since a command says what went wrong at the end of its output.
+ * since a command says what went wrong at the end of its output. `message`, for a file read by read_file: the
+ * characters of a whole message, by which the cut says how to read what is missing.
  */
-export function truncate(s: string, max: number): string {
+export function truncate(s: string, max: number, message?: number): string {
   if (s.length <= max) return s;
   let head = Math.floor(max / 2);
   let tail = s.length - (max - head);
@@ -725,7 +744,27 @@ export function truncate(s: string, max: number): string {
   const tailLine = s.indexOf("\n", tail);
   if (tailLine >= 0 && tailLine - tail < (s.length - tail) * 0.2) tail = tailLine + 1;
   const cut = s.length - head - (s.length - tail);
-  return `${s.slice(0, head)}\n${CUT_MARK}${cut.toLocaleString("en-US")} character${cut === 1 ? "" : "s"} cut from the middle to fit this message]\n${s.slice(tail)}`;
+  const what = `${cut.toLocaleString("en-US")} character${cut === 1 ? "" : "s"} cut from the middle to fit this message`;
+  return `${s.slice(0, head)}\n${CUT_MARK}${what}${message ? linesMissing(s, head, tail, message) : ""}]\n${s.slice(tail)}`;
+}
+
+/**
+ * Of a file read with line numbers (read_file: the number, a tab, the line), the lines that the cut from `head` to
+ * `tail` took, whole or in part, and how to ask for them, in parts that a message of `max` characters holds; "" where
+ * its lines have no numbers.
+ */
+function linesMissing(s: string, head: number, tail: number, max: number): string {
+  // the line a place is in, by the number it begins with
+  const numbered = (at: number) => /^\s*(\d+)\t/.exec(s.slice(s.lastIndexOf("\n", at - 1) + 1, at + 20))?.[1];
+  // head is at the end of a line it leaves whole, or inside one
+  const from = numbered(s[head] === "\n" ? head + 1 : head);
+  const to = numbered(tail > 0 && s[tail - 1] === "\n" ? tail - 1 : tail);
+  if (!from || !to || Number(to) < Number(from)) return "";
+  const lines = Number(to) - Number(from) + 1;
+  // a little room for lines longer than the others
+  const limit = Math.floor(lines / Math.ceil(((tail - head) * 1.2) / max));
+  if (limit < 1) return "";
+  return `: lines ${from} to ${to}. Read them with "offset": ${from}, "limit": ${limit}${limit < lines ? ", then on from there" : ""}`;
 }
 
 function longestRun(s: string, ch: string): number {

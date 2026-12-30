@@ -279,8 +279,8 @@ export class GeminiPage implements Page {
   private doneReplies = new WeakSet<HTMLElement>();
 
   editorText = editorText;
-  insertAtStart = insertAtStart;
-  replaceText = replaceText;
+  insertAtStart = (text: string) => Promise.resolve(insertAtStart(text));
+  replaceText = (text: string) => Promise.resolve(replaceText(text));
   writing = isGenerating;
 
   clear(): void {

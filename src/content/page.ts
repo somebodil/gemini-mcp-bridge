@@ -46,8 +46,8 @@ export interface Page {
   readonly addressShared: boolean;
 
   editorText(): string;
-  insertAtStart(text: string): boolean;
-  replaceText(text: string): boolean;
+  insertAtStart(text: string): Promise<boolean>;
+  replaceText(text: string): Promise<boolean>;
   /** Empties the input box. */
   clear(): void;
   /** The page shows that it writes a reply. */

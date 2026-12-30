@@ -1,5 +1,5 @@
 // A page built the way public code that works with Gemini Enterprise describes it (mock-enterprise.html), served at
-// its address: every part in open shadow roots of its own, a ProseMirror-like box two roots down whose Submit button
+// its address: every part in open shadow roots of its own, a real ProseMirror two roots down whose Submit button
 // is there only while it holds text, a list of chats titled by their first message (the instructions) that is not a
 // <nav>, a new chat that is a home page of another build at the same address for every new chat, becoming a
 // conversation with its own address. Learned and not learned, with each way the page may go: the address gets its
@@ -10,24 +10,22 @@
 // carries the instructions again, a call goes round there too, and the next message carries nothing.
 
 import assert from "node:assert/strict";
-import { readFileSync, writeFileSync } from "node:fs";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, before, beforeEach, describe, it } from "node:test";
 import type { Page } from "playwright";
 import { MARK } from "../src/shared/protocol.ts";
+import { HOME, read, serveEnterprise, SITE } from "./enterprise-page.ts";
 import { auto, startHarness, type Harness } from "./harness.ts";
 import { enterpriseEditor, learnEnterprise } from "./learning.ts";
 
-const MOCK = readFileSync(join(import.meta.dirname, "mock-enterprise.html"), "utf8");
-const SITE = "https://vertexaisearch.cloud.google.com";
-const HOME = "/home/cid/8f3e2d1a";
 const call = (tool: string, args: Record<string, unknown>) => `I will look.\n\n\`\`\`json\n${JSON.stringify({ mcp_call: { tool, arguments: args } }, null, 2)}\n\`\`\``;
 
 let h: Harness;
 
 before(async () => {
   h = await startHarness();
-  await h.context.route(`${SITE}/**`, (route) => route.fulfill({ contentType: "text/html", body: MOCK }));
+  await serveEnterprise(h.context);
   writeFileSync(join(h.dir, "a-file.txt"), "content of a file\n");
 });
 after(async () => {
@@ -115,9 +113,9 @@ async function scenario(opts: Opts, learned: boolean): Promise<void> {
     await say(c.page, FOLDER);
     await waitSent(c, first + 1);
     const q = await at(0);
-    assert.ok(q.startsWith(MARK.instructions) && q.endsWith(FOLDER), `first message: ${q.slice(0, 60)}`);
+    assert.ok(read(q).codes[0].startsWith(MARK.instructions) && q.endsWith(FOLDER), `first message: ${q.slice(0, 60)}`);
     await waitSent(c, first + 2);
-    assert.match(await at(1), /^\[MCP Bridge · results\]\n#1 list_directory → ok/);
+    assert.match(read(await at(1)).text, /^\[MCP Bridge · results\]\n#1 list_directory → ok/);
     await waitLog(c, /answer without calls/, ++answers);
     assert.match(new URL(c.page.url()).pathname, /\/r\/session\/\d+$/);
     // later messages carry nothing
@@ -133,9 +131,9 @@ async function scenario(opts: Opts, learned: boolean): Promise<void> {
     await say(c.page, FOLDER2);
     await waitSent(c, first + 5);
     const q2 = await at(4);
-    assert.ok(q2.startsWith(MARK.instructions) && q2.endsWith(FOLDER2), `new chat, first message: ${q2.slice(0, 60)}`);
+    assert.ok(read(q2).codes[0].startsWith(MARK.instructions) && q2.endsWith(FOLDER2), `new chat, first message: ${q2.slice(0, 60)}`);
     await waitSent(c, first + 6);
-    assert.match(await at(5), /^\[MCP Bridge · results\]\n#1 list_directory → ok/);
+    assert.match(read(await at(5)).text, /^\[MCP Bridge · results\]\n#1 list_directory → ok/);
     assert.deepEqual(h.calls, ["list_directory", "list_directory"]);
     await waitLog(c, /answer without calls/, ++answers);
     await say(c.page, "the last question here");
