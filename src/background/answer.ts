@@ -8,7 +8,9 @@ import { McpError, resultToText, type CallToolResult } from "./mcp-client.ts";
 /** Chrome ends a service worker that had nothing to do for 30 seconds: each wait is over before that. */
 const WAIT_SEC = 20;
 /** After a wait that failed, the page is told to ask again after 1 s, 2 s, 4 s ... up to this. */
-const MAX_RETRY_MS = 15_000;
+const MAX_RETRY_MS = 5000;
+/** The page is told this long after an answer did not get to the server, and gives it again. */
+const REPLY_RETRY_MS = 1500;
 
 /** What is called on the server; the client behind it may be another one after the settings changed. */
 export interface AnswerServer {
@@ -29,6 +31,7 @@ export class Answerer {
   private replies: Promise<void> = Promise.resolve();
   private pulse: ReturnType<typeof setInterval> | undefined;
   private failures = 0;
+  private replyFailed = false;
   private closed = false;
   /** The server knows of this chat. */
   private known = false;
@@ -78,7 +81,7 @@ export class Answerer {
     try {
       await this.replies;
       if (ctrl.signal.aborted) return;
-      const args = { chat: this.chat, site: this.site, title: msg.title, state: msg.state, new_chat: true, wait_seconds: WAIT_SEC, ...(msg.workingOn ? { working_on: msg.workingOn } : {}) };
+      const args = { chat: this.chat, site: this.site, title: msg.title, state: msg.state, new_chat: true, stops: true, wait_seconds: WAIT_SEC, ...(msg.waitsFor ? { waits_for: msg.waitsFor } : {}), ...(msg.workingOn ? { working_on: msg.workingOn } : {}), ...(msg.stopping ? { stopping: true } : {}) };
       this.known = true;
       event = eventOf(await this.server.call("wait_for_message", args, (WAIT_SEC + 15) * 1000, ctrl.signal));
       this.failures = 0;
@@ -96,24 +99,39 @@ export class Answerer {
   }
 
   private async reply(msg: Extract<AnswerRequest, { type: "reply" }>): Promise<void> {
-    try {
-      const r = await this.server.call("reply_to_message", { chat: this.chat, id: msg.id, text: msg.text, is_error: msg.isError }, 15_000);
+    const { id, text, isError, stopped } = msg;
+    const args = { chat: this.chat, id, text, is_error: isError, ...(stopped ? { stopped: true, in_chat: stopped.inChat, ...(stopped.note ? { note: stopped.note } : {}) } : {}) };
+    const give = async (a: Record<string, unknown>) => {
+      const r = await this.server.call("reply_to_message", a, 15_000);
       if (r.isError) throw new Error(resultToText(r));
+    };
+    let ok = false;
+    try {
+      await give(args).catch((e: unknown) => {
+        if (!(e instanceof McpError && e.status === 413)) throw e;
+        return give({ chat: this.chat, id, is_error: true, text: `The answer is in the chat, but it is too long to be handed over (${text.length.toLocaleString("en-US")} characters): the user can read it there.` });
+      });
+      ok = true;
     } catch (e) {
-      problem("The answer of the chat did not get to the program that asked.", e);
+      // the page has it still, and gives it again
+      if (!this.replyFailed) problem("The answer of the chat did not get to the server yet; it is given again.", e);
+      if (!this.closed) await new Promise((r) => setTimeout(r, REPLY_RETRY_MS));
     }
+    this.replyFailed = !ok;
+    if (!this.closed) this.port.post({ type: "replied", id, ok });
   }
 }
 
 function eventOf(r: CallToolResult): AnswerEvent {
   const text = resultToText(r);
   if (r.isError) throw new Error(text);
-  const got = JSON.parse(text) as { message?: { id?: unknown; from?: unknown; text?: unknown; new_chat?: unknown; opened?: unknown }; cancelled?: unknown };
+  const got = JSON.parse(text) as { message?: { id?: unknown; from?: unknown; text?: unknown; new_chat?: unknown; opened?: unknown }; stop?: unknown; cancelled?: unknown };
   const m = got.message;
   if (m && typeof m.id === "string" && typeof m.text === "string") {
     const message: ProgramMessage = { id: m.id, from: typeof m.from === "string" ? m.from : "", text: m.text };
     if (m.new_chat === true) Object.assign(message, { newChat: true, opened: m.opened === true });
     return { type: "message", message };
   }
+  if (typeof got.stop === "string") return { type: "stop", id: got.stop };
   return typeof got.cancelled === "string" ? { type: "cancelled", id: got.cancelled } : { type: "again" };
 }

@@ -87,8 +87,8 @@ local-mcp-bridge-server <version>
    For another MCP client, add a server of type HTTP:
    URL:    http://127.0.0.1:7341/ask
    Header: Authorization: Bearer 3q2-...
-   Tools:  ask_web_chat
-   Needs:  the extension 0.15.0 or later (for a question in a new chat 0.16.0),
+   Tools:  chat_send, chat_status, chat_read, chat_stop
+   Needs:  the extension 0.15.0 or later (to open a new chat 0.16.0, to stop 0.18.0),
            and in the chat's tab, under its corner button, "Let programs on
            this computer write here" on
 
@@ -155,7 +155,7 @@ A conversation already going gets all this with your next message. When an instr
 
 ### Asked by an AI agent on the command line
 
-An AI agent on your computer (Claude Code, for example) can ask the chat in a tab and get its answer, with local-mcp-bridge-server 0.17.0 or later. It is off until you turn it on, tab by tab:
+An AI agent on your computer (Claude Code, for example) can ask the chat in a tab and get its answer, with local-mcp-bridge-server (0.17.0 or later; what is said of stopping here takes 0.20.0). It is off until you turn it on, tab by tab:
 
 1. Click the corner button and turn on **Let programs on this computer write here**. *Programs may write* then stands beside the corner button, for as long as it is on. A click on it ends it; so does turning the extension off in the tab, or closing the tab. It stays on when you reload the page. While it is on, Chrome does not take the tab out of memory by itself (Memory Saver).
 2. Add the server to the agent, once. For Claude Code, run the command the server printed (part 2 of its first lines; `local-mcp-bridge-server token` shows it again):
@@ -173,6 +173,8 @@ An AI agent on your computer (Claude Code, for example) can ask the chat in a ta
     - In a Gem's chat, it is a new chat of the same Gem.
     - Another chat page needs its New chat button known (below).
 - When Gemini calls tools on the way, they run by your settings (*Auto*, *Ask*, *Off*), and the agent gets the last reply.
+- The agent can stop its message (with 0.18.0 and later). One that is not in the chat yet does not go in. Otherwise the extension presses the page's stop button, ends the tool Gemini runs for it, and sends no result back. What you began in the chat yourself goes on.
+- An answer is not lost when the server is started again or the agent's connection breaks off: the extension keeps it until the server has it.
 - After 20 messages in a row with nothing from you in the chat (*Behavior* in the options), the next is refused, and the line above the corner button offers **Let it go on**.
 - When the chat stops because Gemini wrote only calls that cannot be read, three replies in a row ([How it works](#how-it-works)), the agent is told so at once. Until you press **Continue** or write in the chat, its next questions are refused with the reason; one in a new chat goes through.
 - On a page other than gemini.google.com, the page has to be learned first (below).
@@ -296,6 +298,7 @@ npm run e2e       # a test build in Chromium against a mock of Gemini's page and
 npm run e2e:live  # against the real gemini.google.com, signed out (also as an unknown page, learned first)
 node e2e/obey.ts  # how often each Gemini model follows the instructions (after changing their wording)
 node e2e/edit.ts  # how often each Gemini model writes an edit_file that changes the file right
+LMBS_CLI=../local-mcp-bridge-server/dist/cli.js SOAK_MIN=60 node e2e/soak.ts  # programs that send, read and stop at random for an hour, with the built server, while pages, the worker and the server are started anew (after `node scripts/build.mjs --test`; after changing how messages of programs go)
 node e2e/tick-cost.ts  # how long the extension's own work takes at each tick on a long conversation (after `node scripts/build.mjs --test`; after changing what it reads of the page)
 ```
 

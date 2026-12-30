@@ -12,6 +12,7 @@ import {
   buildInstructions,
   buildToolsUpdate,
   formatResults,
+  looksLikeCall,
   RESULT_CHARS,
   schemaErrors,
   toolsHash,
@@ -28,7 +29,7 @@ import type { NewChat } from "./new-chat.ts";
 import { Picker } from "./picker.ts";
 import { callOverPort, notRun } from "./port.ts";
 import { dbg, deepTarget, editableOf, fromOurs, inputAreaRects, pageStructure, plainEnter, short, sleep, wakeSleeps, type Finished, type Page } from "./page.ts";
-import { Programs, STUCK_TOLD } from "./programs.ts";
+import { Programs, STUCK_TOLD, type Stopped } from "./programs.ts";
 import { measure, perfRunning, startPerf, stopPerf, timed } from "./perf.ts";
 import { installPageStyle, pageIsDark, Pill, removePageStyle, setTheme, type FlowView, type LearnBox, type Notice, type Row } from "./ui.ts";
 
@@ -63,6 +64,14 @@ const USER_AT_WORK_MS = 3000;
 /** Where programs may write and no server that takes answers is known, the servers are asked again this often. */
 const SERVERS_AGAIN_MS = 30_000;
 
+/** A message of a program is stopped: the page's stop button is pressed again this often while the page writes on ... */
+const STOP_AGAIN_MS = 1500;
+/** ... it is stopped once the page did not write for this long (a page may show only a while after the send that it writes) ... */
+const STOPPED_MS = 700;
+const NOT_BEGUN_MS = 3000;
+/** ... and given up after this. */
+const STOP_TRY_MS = 15_000;
+
 /** What the user does on a page before they write. */
 const USER_EVENTS = ["keydown", "pointerdown", "paste", "drop"] as const;
 
@@ -73,6 +82,12 @@ export function startBridge(page: Page): () => void {
   let stopped = false;
   let notice: Notice | null = null;
   let userStopped = false;
+  /** A program's message is being stopped: what still comes of its exchange goes nowhere, but for the `text` of a reply finished just then. */
+  let halting: { text: string | null } | null = null;
+  /** The user sent a message of their own since the program's last one: the conversation goes on with theirs. */
+  let userJoined = false;
+  /** The results put into the input box for the user to send. */
+  let boxed = "";
   /** True while a send of the user is held back to add text in front of it. */
   let holding = false;
   /** A new chat is being opened for a program's message: that the address changes and the messages go is the extension's own doing. */
@@ -161,11 +176,19 @@ export function startBridge(page: Page): () => void {
       !(newChat && pendingResults !== null && !stuck()) &&
       !learner && !picker && !holding && !run && page.progress() === null && !page.writing() && notice?.kind !== "inBox" && page.inputArea().length > 0 && !userWrites(),
     running: () => run !== null,
+    waitsFor: () => {
+      if (run) return flow?.stage === "asking" ? "user" : undefined;
+      if (pendingResults !== null || notice?.kind === "inBox") return "user";
+      // what the program's own message waits for is its answer
+      if (programs.answering) return undefined;
+      return page.progress() !== null || page.writing() ? "ai" : "user";
+    },
     stuck,
     busy: () => run !== null || holding || page.progress() !== null || page.writing() || pendingResults !== null || notice?.kind === "inBox",
     newChat: (opened, wanted) => openNewChat(opened, wanted),
     empty: () => page.empty(),
-    send: (text, first) => sendForProgram(text, first),
+    send: (text, first, wanted) => sendForProgram(text, first, wanted),
+    stop: () => stopForProgram(),
     showNewChat: page.kind === "generic" ? () => startPicking("newChat") : undefined,
     most: () => state?.behavior.maxProgramMessages ?? DEFAULT_SETTINGS.maxProgramMessages,
     render: () => render(),
@@ -360,6 +383,9 @@ export function startBridge(page: Page): () => void {
     dbg("user send", e.type, { active: active(), tools: state?.tools.length });
     if (!active()) return;
     userStopped = false;
+    // the results put into the box go on with what was asked before
+    if (notice?.kind === "inBox") notice = null;
+    else userJoined = true;
     unread.reset();
     programs.userDid();
     if (passNext || (!pendingResults && (!state || state.tools.length === 0))) {
@@ -547,6 +573,10 @@ export function startBridge(page: Page): () => void {
   // 3. Running the calls and sending the results
 
   async function handleReply(f: Finished): Promise<void> {
+    if (halting) {
+      halting.text = f.text();
+      return;
+    }
     if (!active() || userStopped) {
       if (flow?.stage !== "stopped") flow = null;
       programs.over({ error: "The user stopped the answer." });
@@ -712,6 +742,7 @@ export function startBridge(page: Page): () => void {
     flow = null;
     if (state && !state.behavior.autoSend) {
       page.replaceText(draft ? `${message}\n\n${draft}` : message);
+      boxed = message;
       notice = { kind: "inBox", text: t("resultsInBox") };
       render();
       return;
@@ -755,7 +786,13 @@ export function startBridge(page: Page): () => void {
     if (!alive()) return;
     dbg("results sent", ok);
     if (ok) flow = { stage: "sent", at: Date.now(), with: ["results"], wroteAt: 0 };
-    else {
+    else if (halting) {
+      // stopped before they went out: the box is the user's again
+      flow = null;
+      page.unexpect();
+      if (draft) page.replaceText(draft);
+      else page.clear();
+    } else {
       flow = null;
       page.unexpect();
       notice = { kind: "sendFailed", text: t("sendFailed") };
@@ -788,13 +825,13 @@ export function startBridge(page: Page): () => void {
    * Sends a program's message as the user's would go, with the instructions in front where the conversation has none.
    * `first`: only into an empty conversation.
    */
-  async function sendForProgram(text: string, first: boolean): Promise<"sent" | "held" | "failed" | "notEmpty"> {
+  async function sendForProgram(text: string, first: boolean, wanted: () => boolean): Promise<"sent" | "held" | "failed" | "notEmpty"> {
     holding = true;
     try {
       const front = await textInFront();
       if (!active()) return "failed";
       // the user began to write while the tools were listed
-      if (page.writing() || userWrites()) return "held";
+      if (page.writing() || userWrites() || !wanted()) return "held";
       if (first && !page.empty()) return "notEmpty";
       page.replaceText([...front.parts, text].join("\n\n"));
       const end = letters(text).slice(-40);
@@ -805,7 +842,11 @@ export function startBridge(page: Page): () => void {
         page.clear();
         return "failed";
       }
-      userStopped = false;
+      if (!wanted()) {
+        page.clear();
+        return "held";
+      }
+      userStopped = userJoined = false;
       unread.reset();
       page.expect(page.editorText(), front.given);
       if (!(await page.submit())) {
@@ -821,6 +862,63 @@ export function startBridge(page: Page): () => void {
       return "sent";
     } finally {
       holding = false;
+    }
+  }
+
+  /**
+   * Ends the exchange of a program's message: its call that runs, the results on their way back, and what the AI
+   * writes, with the page's stop button. Where the user has sent a message since, only the call: the rest is theirs.
+   */
+  async function stopForProgram(): Promise<Stopped> {
+    if (userJoined) {
+      const ran = run !== null;
+      run?.abort();
+      return { text: null, note: `The user has written in the chat since, so its AI goes on with them there${ran ? "; the tool it ran was stopped" : ""}.` };
+    }
+    const mine: { text: string | null } = { text: null };
+    halting = mine;
+    userStopped = true;
+    // a reply without a call that is only looked at for a moment longer, before it counts as finished
+    let whole = page.progress()?.how === "known" && !page.writing() && !run && !holding && page.replySoFar() !== null;
+    let note = run && flow?.stage !== "asking" ? "The tool its AI had called was stopped too." : undefined;
+    try {
+      run?.abort();
+      page.noteStop();
+      pendingResults = null;
+      if (notice?.kind === "inBox") {
+        if (letters(page.editorText()) === letters(boxed)) page.clear();
+        else note = "The result of a tool is still in the input box, with what the user wrote there: it was not sent.";
+      }
+      if (notice?.kind === "inBox" || notice?.kind === "results") notice = null;
+      setFlow({ stage: "stopped", at: Date.now() });
+      const start = Date.now();
+      let wrote = false;
+      let pressed = false;
+      let pressedAt = 0;
+      let quietAt = start;
+      while (!stopped && Date.now() - start < STOP_TRY_MS) {
+        const now = Date.now();
+        if (page.writing()) {
+          wrote = true;
+          whole = false;
+          quietAt = now;
+          if (now - pressedAt >= STOP_AGAIN_MS) {
+            pressed = page.pressStop() || pressed;
+            pressedAt = now;
+          }
+        } else if (holding || run) quietAt = now;
+        else if (now - quietAt >= (wrote || page.progress() === null || page.replySoFar() !== null ? STOPPED_MS : NOT_BEGUN_MS)) break;
+        await sleep(100);
+      }
+      const text = mine.text ?? page.replySoFar();
+      if (!page.writing()) page.unexpect();
+      // its reply is still taken when it ends, and then goes nowhere
+      else note = `The extension could not stop the page's writing (${pressed ? "its stop button did nothing" : "no stop button was found"}): its AI may go on there. Tell the user; nothing it calls is run.`;
+      return { text, whole: whole && text !== null && !looksLikeCall(text), ...(note ? { note } : {}) };
+    } finally {
+      halting = null;
+      flow = { stage: "stopped", at: Date.now() };
+      render();
     }
   }
 

@@ -1,9 +1,10 @@
 // Programs on the computer that write in this chat (shared/answer.ts): a message of theirs goes into the chat as the
 // user's would, once the user is not writing and the AI is not answering, and the reply goes back when it is
 // finished. Only in a tab where the user said so, on the status button's panel. How a message is sent and a reply
-// is found is the bridge's (bridge.ts): this has what waits, what is under way, and what the user sees of it.
+// is found is the bridge's (bridge.ts): this has what waits, what is under way, and what the user sees of it. What
+// became of a message stays here until the server has it: a server that is started again meanwhile gets it all the same.
 
-import { ANSWER_PORT, type AnswerEvent, type AnswerRequest, type ChatState, type ProgramMessage } from "../shared/answer.ts";
+import { ANSWER_PORT, type AnswerEvent, type AnswerRequest, type ChatState, type Outcome, type ProgramMessage, type WaitsFor } from "../shared/answer.ts";
 import { t } from "../shared/i18n.ts";
 import { problem } from "../shared/report.ts";
 import type { NewChat } from "./new-chat.ts";
@@ -23,6 +24,8 @@ export interface ChatHost {
   free(newChat: boolean): boolean;
   /** A call of the chat's AI runs. */
   running(): boolean;
+  /** Whom the chat waits for now: the user, who writes or has to press something, or the AI, which answers. */
+  waitsFor(): WaitsFor | undefined;
   /** Stopped after replies with nothing but calls that could not be read: nothing goes into this conversation till the user goes on. */
   stuck(): boolean;
   /** An exchange goes on: a reply is awaited, a call runs or waits for Run, results wait for the user. */
@@ -32,10 +35,12 @@ export interface ChatHost {
   /** The chat on the page has no message yet. */
   empty(): boolean;
   /**
-   * Puts the message in and sends it. "held": the user began to write meanwhile; nothing went in. `first`: only as the
-   * first message of the chat, "notEmpty" where it has others.
+   * Puts the message in and sends it, as long as it is `wanted`. "held": the user began to write meanwhile, or it is not
+   * wanted any more; nothing went in. `first`: only as the first message of the chat, "notEmpty" where it has others.
    */
-  send(text: string, first: boolean): Promise<"sent" | "held" | "failed" | "notEmpty">;
+  send(text: string, first: boolean, wanted: () => boolean): Promise<"sent" | "held" | "failed" | "notEmpty">;
+  /** Ends the exchange of the message that was sent: the AI's writing, its calls, and that their results go back. */
+  stop(): Promise<Stopped>;
   /** Has the user show the page's New chat button; undefined where the page is known (gemini.google.com). */
   showNewChat?: () => void;
   /** Messages in a row at most, till the user does something in the chat. */
@@ -45,10 +50,19 @@ export interface ChatHost {
   pulse(): void;
 }
 
+/** How an exchange was ended: the reply as far as it was written, or all of it (`whole`) where it was finished just then. */
+export interface Stopped {
+  text: string | null;
+  whole?: boolean;
+  /** What the program has to know of it. */
+  note?: string;
+}
+
 /** What a program can do about a chat that is stopped (ChatHost.stuck). */
 export const STUCK_TOLD = `Tell the user: they can press "${t("stuckContinue")}" in the tab, or write in the chat themselves. A question with "new_chat" can be asked at once.`;
 
-type Stage = "held" | "opening" | "sending" | "sent";
+/** "over": it is known what became of it, and the server is yet to say that it has that. */
+type Stage = "held" | "opening" | "sending" | "sent" | "over";
 
 /** What a program and the user are told when no new chat was opened. Nothing was sent then. */
 const NO_NEW_CHAT = {
@@ -73,6 +87,10 @@ class Line {
   stage: Stage = "held";
   /** The new chat for the message was opened on this page. */
   opened = false;
+  /** The program asked to stop the message. */
+  stopping = false;
+  /** What became of it, in the stage "over". */
+  private outcome: Outcome | null = null;
   private readonly port: chrome.runtime.Port;
   private told = "";
 
@@ -92,17 +110,34 @@ class Line {
   }
 
   /** Waits with this state; `anew`: also when the last wait had the same. */
-  wait(state: ChatState, anew = false): void {
+  wait(state: ChatState, waitsFor?: WaitsFor, anew = false): void {
     const workingOn = this.message?.id;
-    const key = `${state} ${workingOn ?? ""}`;
+    const key = [state, workingOn, waitsFor, this.stopping].join(" ");
     if (!anew && key === this.told) return;
     this.told = key;
-    this.post({ type: "state", state, title: document.title, ...(workingOn ? { workingOn } : {}) });
+    this.post({ type: "state", state, title: document.title, ...(workingOn ? { workingOn } : {}), ...(waitsFor ? { waitsFor } : {}), ...(workingOn && this.stopping ? { stopping: true } : {}) });
   }
 
-  reply(text: string, isError: boolean): void {
-    if (this.message) this.post({ type: "reply", id: this.message.id, text, isError });
-    this.clear();
+  /** What became of the message: kept, and given again until the server has it. */
+  reply(o: Outcome): void {
+    if (!this.message) return;
+    this.outcome = o;
+    this.stage = "over";
+    this.give();
+  }
+
+  give(): void {
+    if (this.message && this.outcome) this.post({ type: "reply", id: this.message.id, ...this.outcome });
+  }
+
+  /** Goes on with what `line`, whose port is gone, had. */
+  takeOver(line: Line): void {
+    this.message = line.message;
+    this.stage = line.stage;
+    this.opened = line.opened;
+    this.stopping = line.stopping;
+    this.outcome = line.outcome;
+    this.give();
   }
 
   /** No message is under way here any more. */
@@ -110,6 +145,8 @@ class Line {
     this.message = null;
     this.stage = "held";
     this.opened = false;
+    this.stopping = false;
+    this.outcome = null;
   }
 
   close(): void {
@@ -185,20 +222,20 @@ export class Programs {
       for (const id of servers) if (!this.lines.has(id)) this.connect(id);
       for (const [id, line] of this.lines) if (!servers.includes(id)) this.drop(line, "The server was taken out of the extension's settings.");
     }
-    if (!this.now) this.now = [...this.lines.values()].find((l) => l.message) ?? null;
+    if (!this.now) this.now = [...this.lines.values()].find((l) => l.message && l.stage !== "over") ?? null;
     const now = this.now;
     if (now?.stage === "held" && this.host.stuck() && !this.opensFirst(now)) {
       this.now = null;
-      now.reply(`Not sent: the chat is stopped, since its AI wrote only calls that could not be read, several times in a row. ${STUCK_TOLD}`, true);
+      now.reply({ text: `Not sent: the chat is stopped, since its AI wrote only calls that could not be read, several times in a row. ${STUCK_TOLD}`, isError: true });
       return this.step();
     }
     if (now?.stage === "held" && this.host.free(this.opensFirst(now))) void this.go(now);
-    else if (now?.stage === "sent") this.watch(now);
+    else if (now?.stage === "sent" && !now.stopping) this.watch(now);
     this.tell();
   }
 
   private tell(): void {
-    for (const l of this.lines.values()) l.wait(this.stateOf(l));
+    for (const l of this.lines.values()) this.wait(l);
     // the message is worked on while nobody looks: the page's timers alone would take minutes for it
     const pulsing = document.hidden ? this.now : null;
     if (pulsing === this.pulsing) return;
@@ -220,9 +257,7 @@ export class Programs {
         if (!chrome.runtime?.id) return;
         if (this.pulsing === line) this.pulsing = null;
         const next = this.connect(server);
-        next.message = line.message;
-        next.stage = line.stage;
-        next.opened = line.opened;
+        next.takeOver(line);
         if (this.now === line) this.now = next;
         this.step();
       },
@@ -237,7 +272,7 @@ export class Programs {
         this.host.pulse();
         return;
       case "again":
-        line.wait(this.stateOf(line), true);
+        this.wait(line, true);
         return;
       case "cancelled":
         if (line.message?.id === e.id) {
@@ -246,21 +281,69 @@ export class Programs {
           line.clear();
           if (this.now === line) this.now = null;
         }
-        line.wait(this.stateOf(line), true);
+        this.wait(line, true);
         break;
       case "message":
         if (line.message?.id !== e.message.id) this.accept(line, e.message);
-        line.wait(this.stateOf(line), true);
+        this.wait(line, true);
+        break;
+      case "stop":
+        if (line.message?.id === e.id) this.halt(line);
+        this.wait(line, true);
+        break;
+      case "replied":
+        if (line.message?.id !== e.id || line.stage !== "over") return;
+        if (!e.ok) return line.give();
+        line.clear();
+        this.wait(line, true);
         break;
     }
     this.step();
     this.host.render();
   }
 
+  private wait(line: Line, anew = false): void {
+    const state = this.stateOf(line);
+    // whom the chat waits for is said of the message only
+    const mine = line.message !== null && line.stage !== "over" && line.stage !== "opening" && line.stage !== "sending";
+    // one that waits behind another server's message waits for the AI's answer to that
+    line.wait(state, !mine ? undefined : this.now && this.now !== line ? "ai" : this.host.waitsFor(), anew);
+  }
+
   private stateOf(line: Line): ChatState {
     if (this.host.running()) return "running";
     if (!line.message) return "ready";
     return line.stage === "held" || line.stage === "opening" ? line.stage : "answering";
+  }
+
+  /** The program asked to stop the message of `line`: the way to the chat ends by itself (go), and what is in the chat is stopped there. */
+  private halt(line: Line): void {
+    if (line.stopping || line.stage === "over") return;
+    dbg("a program stops its message", line.stage);
+    line.stopping = true;
+    if (line.stage === "held") this.notSent(line);
+    else if (line.stage === "sent") void this.end(line);
+  }
+
+  /** The message of `line` was stopped before it went in. */
+  private notSent(line: Line): void {
+    line.reply({ text: "", isError: false, stopped: { inChat: false } });
+    if (this.now === line) this.now = null;
+  }
+
+  /** Ends the exchange of the message of `line`, which is in the chat. */
+  private async end(line: Line): Promise<void> {
+    const id = line.message?.id;
+    const r = await this.host.stop().catch((e: unknown): Stopped => {
+      problem("The message of a program could not be stopped.", e);
+      return { text: null, note: "The extension failed while it stopped it: its AI may go on writing there." };
+    });
+    // a new port may have taken over the message meanwhile (connect); it may be over already
+    const now = this.now;
+    if (now && now.message?.id === id && now.stage === "sent")
+      this.over(r.whole && r.text !== null ? { text: r.text } : { text: r.text ?? "", stopped: { inChat: true, ...(r.note ? { note: r.note } : {}) } });
+    this.step();
+    this.host.render();
   }
 
   /** The message of `line` is for a new chat that is not open yet, or in which the user wrote meanwhile. */
@@ -275,10 +358,15 @@ export class Programs {
     dbg("a program asks", message.from, message.text.length);
     if (this.inRow < this.host.most()) return;
     this.paused = message.from;
-    line.reply(
-      `Not sent: programs wrote ${this.inRow} messages in this chat with nothing from the user between, which is the most the user allows. Tell the user; they can press "${t("programsGoOn")}" in the tab, or write in the chat themselves.`,
-      true,
-    );
+    line.reply({
+      text: `Not sent: programs wrote ${this.inRow} messages in this chat with nothing from the user between, which is the most the user allows. Tell the user; they can press "${t("programsGoOn")}" in the tab, or write in the chat themselves.`,
+      isError: true,
+    });
+  }
+
+  /** The message `id` is still to go into the chat. */
+  private wanted(id: string): boolean {
+    return this.now?.message?.id === id && !this.now.stopping;
   }
 
   /** Opens the new chat for the message of `line`; false where it does not go on from there. */
@@ -287,7 +375,7 @@ export class Programs {
     // before anything is pressed: a page loaded anew on the way gets the message again only where the server knows why
     this.tell();
     this.host.render();
-    const how = await this.host.newChat(m.opened === true, () => this.now?.message?.id === m.id).catch((e: unknown) => {
+    const how = await this.host.newChat(m.opened === true, () => this.wanted(m.id)).catch((e: unknown) => {
       problem("No new chat could be opened for a message of a program.", e);
       return "failed" as const;
     });
@@ -295,6 +383,10 @@ export class Programs {
     const now = this.now;
     if (!now || now.message?.id !== m.id) return false;
     m.opened = false;
+    if (now.stopping) {
+      this.notSent(now);
+      return false;
+    }
     if (how === "open") {
       now.opened = true;
       return true;
@@ -323,7 +415,7 @@ export class Programs {
     if (!line) return;
     line.stage = "sending";
     this.aliveAt = Date.now();
-    const how = await this.host.send(`[${m.from}] ${m.text}`, m.newChat === true).catch((e: unknown) => {
+    const how = await this.host.send(`[${m.from}] ${m.text}`, m.newChat === true, () => this.wanted(m.id)).catch((e: unknown) => {
       problem("A message of a program could not be sent.", e);
       return "failed" as const;
     });
@@ -334,7 +426,10 @@ export class Programs {
     // a new port may have taken over the message meanwhile (connect)
     const now = this.now;
     if (!now || now.message?.id !== m.id) return this.step();
-    if (how === "sent") now.stage = "sent";
+    if (how === "sent") {
+      now.stage = "sent";
+      if (now.stopping) return this.end(now);
+    } else if (now.stopping) this.notSent(now);
     else if (how === "held") now.stage = "held";
     else if (how === "notEmpty") this.noChat(m.from, "failed");
     else this.over({ error: "The message could not be put into the chat or sent there: the page did not take it." });
@@ -348,10 +443,10 @@ export class Programs {
   }
 
   /** The exchange a program began is over: with the reply's text, or with why there is none. */
-  over(r: { text: string } | { error: string }): void {
+  over(r: Pick<Outcome, "text" | "stopped"> | { error: string }): void {
     const line = this.now;
     if (!line || line.stage === "held") return;
-    line.reply("text" in r ? r.text : r.error, "error" in r);
+    line.reply("text" in r ? { ...r, isError: false } : { text: r.error, isError: true });
     this.now = null;
     this.step();
   }
@@ -365,12 +460,17 @@ export class Programs {
     this.lines.delete(line.server);
     if (this.now === line) this.now = null;
     if (this.pulsing === line) this.pulsing = null;
-    line.reply(why, true);
+    if (line.stage !== "over") line.reply({ text: why, isError: true });
     line.close();
   }
 
   close(why: string): void {
     for (const l of [...this.lines.values()]) this.drop(l, why);
+  }
+
+  /** A program's message is in the chat, and its answer is waited for. */
+  get answering(): boolean {
+    return this.now?.stage === "sent";
   }
 
   /** The program whose message is under way or waits. */

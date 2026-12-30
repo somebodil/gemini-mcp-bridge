@@ -54,8 +54,12 @@ export interface Page {
   writing(): boolean;
   /** Sends what is in the input box; true when it went (the box emptied or the page started writing). */
   submit(): Promise<boolean>;
-  /** The user pressed the page's stop button. */
+  /** The page is stopped (the user pressed its stop button, or a program asked for it): a message not out yet stays in the box. */
   noteStop(): void;
+  /** Presses the page's stop button; false where none is known, or it cannot be pressed now. */
+  pressStop(): boolean;
+  /** The text of the awaited reply as it is on the page now, finished or not; null where there is none, or it cannot be told. */
+  replySoFar(): string | null;
 
   /** The user's Enter (trusted, without Shift) in the page's input box, with something in it to send. */
   isSendKey(e: KeyboardEvent): boolean;

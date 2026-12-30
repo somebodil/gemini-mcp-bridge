@@ -21,7 +21,7 @@
 import { CALL_KEY, looksLikeCall, MARK, parseBlock } from "../shared/protocol.ts";
 import { problem } from "../shared/report.ts";
 import { busyNow, contains, deepText, findAll, letters, matchesPattern, resolve, textNodesIn, textNodesWith, type Layout } from "./layout.ts";
-import { canPress, newChatButton, pressable, untilEmpty, type NewChat } from "./new-chat.ts";
+import { canPress, newChatButton, pressable, pressableKind, untilEmpty, type NewChat } from "./new-chat.ts";
 import {
   buttonOf,
   caretToStart,
@@ -448,7 +448,7 @@ export class GenericPage implements Page {
   private generatingAt = 0;
   /** The page's sign of writing was seen to come up after a message went out: it is the page's own. */
   private signProven = false;
-  /** When the user last pressed the page's stop button. */
+  /** When the page was last stopped (the user pressed its stop button, or a program asked for it). */
   private stoppedAt = 0;
   private readonly cards = new Map<Element, Card>();
   private layout: Layout | null = null;
@@ -557,17 +557,17 @@ export class GenericPage implements Page {
    * message then, and its sign of writing says nothing about this one.
    */
   async submit(): Promise<boolean> {
+    const gen = this.gen;
+    const asked = Date.now();
     // the page's editor may take the new text into its own state a moment later
     await sleep(300);
     const ed = this.editor();
     if (!ed) return false;
-    const gen = this.gen;
-    const asked = Date.now();
     // a sign that was never seen to come up after a message is not believed for long (a wrong guess)
     const busyUntil = asked + (this.signProven ? SEND_WAIT_MS : UNPROVEN_SIGN_MS);
     while (this.isGenerating() && Date.now() < busyUntil) {
-      // the extension was turned off, or the user stopped the page: the message stays in the box
-      if (gen !== this.gen || this.stoppedAt > asked) return false;
+      // the extension was turned off, or the page was stopped: the message stays in the box
+      if (gen !== this.gen || this.stoppedAt >= asked) return false;
       await sleep(200);
     }
     // still shown: it is not the page's sign of writing, and does not tell below that the message went out
@@ -588,7 +588,7 @@ export class GenericPage implements Page {
     // and then the message on the page tells
     const out = () => went() || this.appeared();
     while (Date.now() - start < SEND_TRY_MS) {
-      if (gen !== this.gen) return false;
+      if (gen !== this.gen || (!clickedAt && !enteredAt && this.stoppedAt >= asked)) return false;
       const now = Date.now();
       if ((clickedAt || enteredAt) && went()) return true;
       if (!clickedAt && !keysFirst) {
@@ -673,9 +673,28 @@ export class GenericPage implements Page {
     return !!b && STOP.test(nameOf(b));
   }
 
-  /** The user pressed the page's stop button: a message that waits for the page to stop writing does not go out. */
   noteStop(): void {
     this.stoppedAt = Date.now();
+  }
+
+  /** The button near the input box that is called so; else what the page shows only while it writes, or its send button turned into one. */
+  pressStop(): boolean {
+    if (!this.isGenerating()) return false;
+    const ed = this.editor();
+    const named = ed && buttonNear(ed, STOP);
+    const l = this.layout;
+    const sign = resolve(l?.busy?.at);
+    // a send button that is one still would send what the user has in the box
+    const send = this.editorText() === "" ? resolve(l?.send) : null;
+    const b = named ?? [sign, send].find((x) => x instanceof HTMLElement && pressableKind(x) && canPress(x));
+    if (!b) return false;
+    (pressable(b) as HTMLElement).click();
+    return true;
+  }
+
+  replySoFar(): string | null {
+    const reply = this.expecting && this.awaitedByLayout(this.expecting).reply;
+    return reply ? textOf(reply) : null;
   }
 
   /** By the learned writing indicator where the page has it; else a stop button near the input box. */

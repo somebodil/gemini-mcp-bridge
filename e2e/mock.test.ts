@@ -103,6 +103,20 @@ const pillText = (page: Page) => page.evaluate(() => document.querySelector("gmb
 const editorText = (page: Page) => page.locator("rich-textarea .ql-editor").innerText();
 
 describe("with a mock Gemini", () => {
+  it("runs the call in the answer to a message that the user typed on in after Enter", () =>
+    withMock(["Hello.", call("list_directory", { path: h.dir }), "Done."], async (m) => {
+      await say(m.page, "hi");
+      await waitLog(m, /reply finished/);
+      // Enter is held for a moment: what is typed meanwhile goes along
+      await say(m.page, "What is in my folder");
+      await m.page.keyboard.type(", please?");
+      await cardButton(m.page, "Run");
+      await waitSent(m.page, 3);
+      const s = await sent(m.page);
+      assert.match(s[1], /^What is in my folder, p/);
+      assert.ok(s[2].startsWith(`${MARK.results}\n#1 list_directory → ok`), s[2].slice(0, 80));
+    }));
+
   it("adds the instructions, asks, runs on Run, sends the results, and stops at the answer", () =>
     withMock([call("list_directory", { path: h.dir }), "There is a-file.txt."], async (m) => {
       const { page } = m;

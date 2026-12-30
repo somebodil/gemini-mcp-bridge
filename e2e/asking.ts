@@ -4,9 +4,9 @@
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { CallToolRequestSchema, type CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 
-type Told = { chat: string; state?: string; title?: string; site?: string; working_on?: string; new_chat?: boolean; wait_seconds?: number; leaving?: boolean };
-type Reply = { text: string; isError: boolean };
-type Waited = { message?: { id: string; from: string; text: string; new_chat?: boolean; opened?: boolean }; cancelled?: string };
+type Told = { chat: string; state?: string; title?: string; site?: string; working_on?: string; new_chat?: boolean; stops?: boolean; waits_for?: string; stopping?: boolean; wait_seconds?: number; leaving?: boolean };
+type Reply = { text: string; isError: boolean; stopped?: boolean; inChat?: boolean; note?: string };
+type Waited = { message?: { id: string; from: string; text: string; new_chat?: boolean; opened?: boolean }; cancelled?: string; stop?: string };
 
 export class Asking {
   /** The states the extension told, one after the other, each with the message it was at (two alike in a row once). */
@@ -21,6 +21,7 @@ export class Asking {
   private given: Waited["message"] | null = null;
   private readonly answers = new Map<string, (r: Reply) => void>();
   private count = 0;
+  private stopped = "";
 
   /** A program's message, handed over at the next wait; resolves with the chat's answer. `newChat`: as the first of a new chat. */
   ask(text: string, from = "Claude Code", newChat = false): Promise<Reply> {
@@ -29,6 +30,15 @@ export class Asking {
     this.hand();
     return new Promise((r) => this.answers.set(id, r));
   }
+
+  /** Stops the message asked last; said again, as the server does, until the page is at it. */
+  stop(): void {
+    this.stopped = `m${this.count}`;
+    this.open?.({ stop: this.stopped });
+  }
+
+  /** Answers that are not taken, as from a server that is gone: so many. */
+  refuse = 0;
 
   /** Nobody waits any more for the message asked last. */
   cancel(): void {
@@ -50,11 +60,12 @@ export class Asking {
     // the page was loaded anew while it opened a new chat: the new page gets the message again, once
     if (this.last?.state === "opening" && this.last.working_on === this.given?.id && !t.working_on && this.given && this.answers.has(this.given.id) && !this.given.opened) this.next = { ...this.given, opened: true };
     this.last = t;
-    const told = t.leaving ? "left" : `${t.state}${t.working_on ? ` ${t.working_on}` : ""}`;
+    const told = t.leaving ? "left" : `${t.state}${t.working_on ? ` ${t.working_on}` : ""}${t.waits_for ? ` for ${t.waits_for}` : ""}${t.stopping ? " stopping" : ""}`;
     if (this.states.at(-1) !== told) this.states.push(told);
     this.open?.({});
     if (t.leaving) return Promise.resolve({});
     if (t.working_on && !this.answers.has(t.working_on)) return Promise.resolve({ cancelled: t.working_on });
+    if (t.working_on && t.working_on === this.stopped && !t.stopping) return Promise.resolve({ stop: this.stopped });
     return new Promise((resolve) => {
       const done = (w: Waited) => {
         if (this.open === done) this.open = null;
@@ -72,9 +83,13 @@ export class Asking {
   server(): Server {
     const s = new Server({ name: "test-server", version: "1.0.0" }, { capabilities: { tools: {} } });
     s.setRequestHandler(CallToolRequestSchema, async (req, extra): Promise<CallToolResult> => {
-      const args = (req.params.arguments ?? {}) as unknown as Told & { id: string; text: string; is_error?: boolean };
+      const args = (req.params.arguments ?? {}) as unknown as Told & { id: string; text: string; is_error?: boolean; stopped?: boolean; in_chat?: boolean; note?: string };
       if (req.params.name === "wait_for_message") return { content: [{ type: "text", text: JSON.stringify(await this.wait(args, extra.signal)) }] };
-      this.answers.get(args.id)?.({ text: args.text, isError: args.is_error === true });
+      if (this.refuse) {
+        this.refuse--;
+        throw new Error("not now");
+      }
+      this.answers.get(args.id)?.({ text: args.text, isError: args.is_error === true, ...(args.stopped ? { stopped: true, inChat: args.in_chat, ...(args.note ? { note: args.note } : {}) } : {}) });
       this.answers.delete(args.id);
       return { content: [{ type: "text", text: "Passed on." }] };
     });

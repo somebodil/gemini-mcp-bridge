@@ -82,17 +82,34 @@
         sb.classList.replace("submit", "stop");
         // the extension's test message (learning the page) gets the code block it asks for, as Gemini
         const test = text.match(/"gmb_test":\s*"([^"]+)"/);
-        const reply = test ? `\`\`\`json\n{"gmb_test": "${test[1]}"}\n\`\`\`` : (window.__replies.shift() ?? "Nothing more to say.");
+        const reply = test ? `\`\`\`json\n{"gmb_test": "${test[1]}"}\n\`\`\`` : (window.__answer?.(text) ?? window.__replies.shift() ?? "Nothing more to say.");
         const chatNow = window.__chatGen;
         const finish = () => {
           if (!sb.classList.contains("stop")) return;
           sb.classList.replace("stop", "submit");
           // the user went to another chat meanwhile: the reply belongs to the old one
-          if (chatNow === window.__chatGen) addResponse(reply);
+          if (chatNow === window.__chatGen && !window.__stream) addResponse(reply);
+          window.__finished?.();
         };
         // Stop ends the reply at once, with what was written so far
         window.__stop = finish;
-        setTimeout(finish, window.__delay ?? 500);
+        // __stream: the reply is there while it is written, growing, and Stop leaves it as it is then
+        if (window.__stream) {
+          const began = Date.now();
+          const el = addResponse("");
+          const step = () => {
+            if (window.__stop !== finish || !sb.classList.contains("stop")) return;
+            // the user went to another chat meanwhile: nothing is written there
+            if (chatNow !== window.__chatGen) return finish();
+            const part = Math.min(1, (Date.now() - began) / (window.__delay ?? 500));
+            fill(el, reply.slice(0, Math.ceil(reply.length * part)));
+            if (part < 1) setTimeout(step, 50);
+            else finish();
+          };
+          setTimeout(step, 50);
+          return;
+        }
+        setTimeout(() => window.__stop === finish && finish(), window.__delay ?? 500);
       }
       window.__chatGen = 0;
       // like New chat: back to /app with no messages; keep: the old conversation stays in the page, hidden
@@ -143,7 +160,15 @@
         const r = document.createElement("model-response");
         const mc = document.createElement("message-content");
         mc.id = `message-content-id-r_${(++n).toString(16).padStart(8, "0")}${Math.random().toString(16).slice(2, 8)}`;
-        const parts = md.split(/```[a-z]*\n([\s\S]*?)```/);
+        fill(mc, md);
+        r.append(mc);
+        chat.append(r);
+        return mc;
+      };
+      function fill(mc, md) {
+        mc.replaceChildren();
+        // a block still being written has no closing fence yet
+        const parts = md.split(/```[a-z]*\n([\s\S]*?)(?:```|$)/);
         parts.forEach((part, i) => {
           if (i % 2) {
             const cb = document.createElement("code-block");
@@ -160,9 +185,7 @@
             mc.append(p);
           }
         });
-        r.append(mc);
-        chat.append(r);
-      };
+      }
       if (O.newChat === "old" && sessionStorage.getItem("old")) window.addResponse("An old answer.");
       for (const md of window.__initial || []) window.addResponse(md);
     </script>

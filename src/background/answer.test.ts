@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { ANSWER_CAPABILITY, answerUrl, type AnswerEvent } from "../shared/answer.ts";
 import { Answerer, type AnswerServer } from "./answer.ts";
-import type { CallToolResult } from "./mcp-client.ts";
+import { McpError, type CallToolResult } from "./mcp-client.ts";
 
 describe("answerUrl", () => {
   const caps = (path: unknown) => ({ experimental: { [ANSWER_CAPABILITY]: { path } } });
@@ -77,7 +77,7 @@ describe("Answerer", () => {
     const { calls, events, a } = played();
     a.take({ type: "state", state: "ready", title: "A chat" });
     await soon();
-    assert.deepEqual(calls[0].args, { chat: "ab12-7", site: "chat.example", title: "A chat", state: "ready", new_chat: true, wait_seconds: 20 });
+    assert.deepEqual(calls[0].args, { chat: "ab12-7", site: "chat.example", title: "A chat", state: "ready", new_chat: true, stops: true, wait_seconds: 20 });
     const message = { id: "1", from: "Claude Code", text: "hi" };
     calls[0].answer({ message });
     await soon();
@@ -123,6 +123,40 @@ describe("Answerer", () => {
     while (!events.length) await soon();
     assert.deepEqual(events, [{ type: "again", error: "no server" }]);
     assert.ok(Date.now() - at >= 900);
+  });
+
+  it("hands over that a message is to be stopped, and says what the page is at with it", async () => {
+    const { calls, events, a } = played();
+    a.take({ type: "state", state: "running", title: "", workingOn: "1", waitsFor: "user" });
+    await soon();
+    assert.equal(calls[0].args.waits_for, "user");
+    calls[0].answer({ stop: "1" });
+    await soon();
+    assert.deepEqual(events, [{ type: "stop", id: "1" }]);
+    a.take({ type: "state", state: "answering", title: "", workingOn: "1", stopping: true });
+    await soon();
+    assert.equal(calls[1].args.stopping, true);
+    a.take({ type: "reply", id: "1", text: "Half", isError: false, stopped: { inChat: true, note: "n" } });
+    await soon();
+    assert.deepEqual(calls[2].args, { chat: "ab12-7", id: "1", text: "Half", is_error: false, stopped: true, in_chat: true, note: "n" });
+  });
+
+  it("says whether the server has the answer, and one too long for it gives way to a word that says so", async () => {
+    const { calls, events, a } = played();
+    a.take({ type: "reply", id: "1", text: "x", isError: false });
+    await soon();
+    calls[0].answer(new Error("no server"));
+    while (!events.length) await soon();
+    assert.deepEqual(events.shift(), { type: "replied", id: "1", ok: false });
+    a.take({ type: "reply", id: "1", text: "x", isError: false });
+    await soon();
+    calls[1].answer(new McpError("http", "HTTP 413", 413));
+    await soon();
+    assert.equal(calls[2].args.is_error, true);
+    assert.match(String(calls[2].args.text), /too long to be handed over \(1 characters\)/);
+    calls[2].answer({});
+    await soon();
+    assert.deepEqual(events, [{ type: "replied", id: "1", ok: true }]);
   });
 
   it("tells the server that the chat is gone, after the last answer; a chat the server never heard of needs no word", async () => {

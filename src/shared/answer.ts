@@ -1,5 +1,5 @@
 // Messages the other way: a program on the computer asks the AI of the chat in a tab where the user let programs
-// write, and gets its answer (local-mcp-bridge-server's ask_web_chat). A server cannot call a browser, so the
+// write, and reads its answer (local-mcp-bridge-server's chat_send, chat_status, chat_read and chat_stop). A server cannot call a browser, so the
 // extension asks it: it calls wait_for_message again and again, and gives the answer with reply_to_message. Both are
 // tools of an MCP endpoint of their own, which the server names in what it says of itself: they are not in the list
 // the AI of the chat is told about.
@@ -14,6 +14,8 @@ export const ANSWER_PORT = "answer:";
 
 /** What the chat is at, as the server's wait_for_message has it. */
 export type ChatState = "ready" | "held" | "opening" | "answering" | "running";
+/** Whom it waits for in that state, where it does: the user (who writes, or has to press Run), or the AI, which answers something else. */
+export type WaitsFor = "user" | "ai";
 
 export interface ProgramMessage {
   id: string;
@@ -26,17 +28,30 @@ export interface ProgramMessage {
   opened?: boolean;
 }
 
+/** The answer to a message, or why there is none, or what there was of it when it was stopped. */
+export interface Outcome {
+  text: string;
+  isError: boolean;
+  /** Stopped as the program asked: `inChat`, after it went into the chat; `note`, what the program has to know of it. */
+  stopped?: { inChat: boolean; note?: string };
+}
+
 export type AnswerRequest =
-  /** Wait for a message, or go on waiting with this new state; `workingOn`: the message the page has. */
-  | { type: "state"; state: ChatState; title: string; workingOn?: string }
-  | { type: "reply"; id: string; text: string; isError: boolean }
+  /** Wait for a message, or go on waiting with this new state; `workingOn`: the message the page has; `stopping`: and stops. */
+  | { type: "state"; state: ChatState; title: string; workingOn?: string; waitsFor?: WaitsFor; stopping?: boolean }
+  /** What became of a message: kept by the page until the server has it ("replied"). */
+  | ({ type: "reply"; id: string } & Outcome)
   /** Wake the page every PULSE_MS: Chrome lets the timers of a tab out of sight run once a minute only. */
   | { type: "pulse"; on: boolean };
 
 export type AnswerEvent =
   | { type: "message"; message: ProgramMessage }
-  /** Nobody waits for the answer to this message any more. */
+  /** The message is to be stopped now. */
+  | { type: "stop"; id: string }
+  /** The message is over at the server (an older one: nobody waits for its answer any more). */
   | { type: "cancelled"; id: string }
+  /** The server has what became of the message, or (false) could not be reached: the page gives it again. */
+  | { type: "replied"; id: string; ok: boolean }
   /** The wait ended with nothing (or could not begin: `error`): the page says "state" again. */
   | { type: "again"; error?: string }
   | { type: "pulse" };

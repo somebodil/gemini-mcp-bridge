@@ -110,6 +110,20 @@ describe("generic mode", () => {
       assert.match(text, /icon-button \[aria-label="Send"\]\n\s+#shadow-root \(closed\)\n\s+button\n\s+span\.icon \(text 4\)/);
     }));
 
+  it("runs the call in the answer to a message that the user typed on in after Enter", () =>
+    withChat(["Hello.", call("list_directory", { path: h.dir }), "Done."], async (m) => {
+      await say(m.page, "hi");
+      await waitLog(m, /answer without calls/);
+      // Enter is held for a moment: what is typed meanwhile goes along
+      await say(m.page, "What is in my folder");
+      await m.page.keyboard.type(", please?");
+      await cardButton(m.page, "Run");
+      await waitSent(m.page, 3);
+      const s = await sent(m.page);
+      assert.match(s[1], /^What is in my folder, p/);
+      assert.ok(s[2].startsWith(`${MARK.results}\n#1 list_directory → ok`), s[2].slice(0, 80));
+    }));
+
   it("adds the instructions, runs the call on Run, sends the results, and stops at the answer", () =>
     withChat([call("list_directory", { path: h.dir }), "There is a-file.txt."], async (m) => {
       await say(m.page, "What is in my folder?");

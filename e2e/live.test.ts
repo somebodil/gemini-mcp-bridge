@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { after, before, describe, it } from "node:test";
+import { after, afterEach, before, describe, it } from "node:test";
 import type { Locator, Page } from "playwright";
 import { Asking } from "./asking.ts";
 import { startHarness, type Harness } from "./harness.ts";
@@ -24,8 +24,8 @@ function dismissSignIn(page: Page): void {
 }
 
 /**
- * Gemini's page in a tab with the bridge on, and its input box. The page comes without its input box now and then:
- * it is opened again then, as a user would. `prepare` is told of each page before it loads.
+ * Gemini's page in a tab with the bridge on, and its input box. The page comes without its input box now and then, and
+ * then each time in the same browser: it is opened again without its cookies, as in a new one. `prepare` is told of each page before it loads.
  */
 async function openGemini(h: Harness, prepare?: (page: Page) => Promise<void>, tries = 6): Promise<{ page: Page; editor: Locator }> {
   const page = await h.context.newPage();
@@ -38,6 +38,7 @@ async function openGemini(h: Harness, prepare?: (page: Page) => Promise<void>, t
   } catch (e) {
     await page.close();
     if (tries <= 1) throw e;
+    await h.context.clearCookies();
     return openGemini(h, prepare, tries - 1);
   }
   assert.equal(await h.toggle(page), true);
@@ -295,6 +296,10 @@ describe("real Gemini, asked by a program", { skip: !live && "set GMB_LIVE=1 to 
   before(async () => {
     h = await startHarness({ asking });
   });
+  // Asking knows one page: that of the test before would take the next one's message
+  afterEach(async () => {
+    for (const p of h.context.pages()) if (p.url().startsWith("https://gemini.google.com/")) await p.close();
+  });
   after(async () => {
     await h?.close();
   });
@@ -326,5 +331,28 @@ describe("real Gemini, asked by a program", { skip: !live && "set GMB_LIVE=1 to 
       await page.screenshot({ path: join(process.env.SHOTS ?? h.dir, "live-new-chat.png"), fullPage: false });
       console.log(`states: ${asking.states.join(", ")}`);
     }
+  });
+
+  it("stops while it writes a long text: what there is of it comes back, and the next message is answered", { timeout: 240_000 }, async () => {
+    await h.setSettings({ policies: { run_command: "off", write_file: "off", list_directory: "off", read_file: "off" } });
+    const { page } = await openGemini(h);
+    await page.locator("gmb-status .pill").click();
+    await page.locator("gmb-status input[data-switch=programs]:enabled").click();
+    await page.locator("gmb-status .pill").click();
+    const answer = asking.ask("Write an essay of 3000 words about the history of bridges, in many paragraphs.", "Claude Code", true);
+    // well into the text
+    await page.waitForFunction(() => (document.querySelector<HTMLElement>("model-response message-content")?.innerText.length ?? 0) > 600, null, { timeout: 120_000, polling: 100 });
+    asking.stop();
+    const r = await answer;
+    console.log(`stopped: ${JSON.stringify(r).slice(0, 300)} (${r.text.length} characters)`);
+    assert.ok(r.stopped && r.inChat && !r.isError, JSON.stringify(r).slice(0, 300));
+    assert.ok(r.text.length > 300, `what was written: ${r.text.length} characters`);
+    const length = () => page.evaluate(() => (document.querySelector("model-response") as HTMLElement).innerText.length);
+    const then = await length();
+    await page.waitForTimeout(3000);
+    assert.equal(await length(), then, "it writes no more");
+    const next = await asking.ask("Answer only: OK.");
+    console.log(`next: ${JSON.stringify(next)}`);
+    assert.ok(!next.isError && /OK/.test(next.text), JSON.stringify(next));
   });
 });

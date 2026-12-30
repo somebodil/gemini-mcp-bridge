@@ -183,7 +183,7 @@ function replaceText(text: string): boolean {
 /** Counts the stops: a send still trying when the extension was turned off gives up. */
 let stops = 0;
 
-/** When the user last pressed Gemini's stop button. */
+/** When Gemini was last stopped (the user pressed its stop button, or a program asked for it). */
 let stoppedAt = 0;
 
 /** A click on send that Gemini did not take is made again after this long. */
@@ -195,25 +195,27 @@ const RECLICK_MS = 2500;
  * sends the model: a click in the same moment would send the box as it was before.
  * A click Gemini did not take (a dialog came up over the page at that moment) is made again after a while: Gemini
  * empties the box at once when it takes one.
+ * `going` is told before each click: the user may have typed on since the send was asked for, and that goes too.
  */
-async function submit(): Promise<boolean> {
-  await sleep(300);
+async function submit(going: () => void): Promise<boolean> {
   const gen = stops;
-  // Gemini still writes (the reply before, whose call ran meanwhile): it takes no message now. Waited for.
   const asked = Date.now();
+  await sleep(300);
+  // Gemini still writes (the reply before, whose call ran meanwhile): it takes no message now. Waited for.
   while (isGenerating() && Date.now() - asked < SEND_WAIT_MS) {
-    // the extension was turned off, or the user stopped Gemini: the message stays in the box
-    if (gen !== stops || stoppedAt > asked) return false;
+    // the extension was turned off, or Gemini was stopped: the message stays in the box
+    if (gen !== stops || stoppedAt >= asked) return false;
     await sleep(200);
   }
   const end = Date.now() + SEND_TRY_MS;
   let clickedAt = 0;
   let clicks = 0;
   while (Date.now() < end) {
-    if (gen !== stops) return false;
+    if (gen !== stops || (!clicks && stoppedAt >= asked)) return false;
     if (clicks && (isGenerating() || editorText() === "")) return true;
     const b = sendButton();
     if (b && (!clicks || (clicks < 3 && Date.now() - clickedAt > RECLICK_MS))) {
+      going();
       b.click();
       clickedAt = Date.now();
       clicks++;
@@ -279,7 +281,6 @@ export class GeminiPage implements Page {
   editorText = editorText;
   insertAtStart = insertAtStart;
   replaceText = replaceText;
-  submit = submit;
   writing = isGenerating;
 
   clear(): void {
@@ -301,6 +302,17 @@ export class GeminiPage implements Page {
 
   noteStop(): void {
     stoppedAt = Date.now();
+  }
+
+  pressStop(): boolean {
+    const b = document.querySelector<HTMLButtonElement>(`${SEL.sendWrapper}.stop button`);
+    b?.click();
+    return b !== null;
+  }
+
+  replySoFar(): string | null {
+    const reply = this.awaitedReply(responses(), queries())?.reply;
+    return reply ? textOf(reply.querySelector<HTMLElement>(SEL.responseContent) ?? reply) : null;
   }
 
   address(): string {
@@ -328,6 +340,15 @@ export class GeminiPage implements Page {
   expect(text: string, given?: string): void {
     this.expecting = { print: fingerprint(text), before: replyIds(), at: Date.now(), given };
     dbg("expecting", this.expecting.print.slice(0, 60), this.expecting.before.size);
+  }
+
+  submit(): Promise<boolean> {
+    return submit(() => {
+      const e = this.expecting;
+      const print = fingerprint(editorText());
+      // other text than what was to go: that went, and this is the user's next
+      if (e && print.startsWith(e.print.slice(0, 100))) e.print = print;
+    });
   }
 
   unexpect(): void {

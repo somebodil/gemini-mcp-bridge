@@ -1,6 +1,7 @@
 // Starts a test MCP server and a Chromium with the built extension, and sets the extension's settings.
 
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { chromium, type BrowserContext, type Page, type Worker } from "playwright";
@@ -37,20 +38,46 @@ export interface Harness {
   close(): Promise<void>;
 }
 
-export async function startHarness(opts: { headless?: boolean; locale?: string; serverName?: string; work?: string; note?: string; asking?: Asking } = {}): Promise<Harness> {
+/**
+ * A Chromium that Playwright only connects to, with none of its defaults: those have each page think that it is looked
+ * at, and turn off that Chrome slows down the timers of tabs nobody looks at.
+ */
+async function plainChromium(profile: string, args: string[]): Promise<{ context: BrowserContext; end(): Promise<void> }> {
+  const own = ["--headless=new", `--user-data-dir=${profile}`, "--remote-debugging-port=0", "--no-first-run", "--no-default-browser-check", "--use-mock-keychain", "--password-store=basic", "--window-size=1280,900", "--disable-component-extensions-with-background-pages", "--disable-extensions-http-throttling", "--disable-component-update"];
+  const p = spawn(chromium.executablePath(), [...own, ...args, "about:blank"], { stdio: "ignore" });
+  const gone = new Promise((r) => p.once("exit", r));
+  const at = join(profile, "DevToolsActivePort");
+  for (let i = 0; !existsSync(at) || !readFileSync(at, "utf8").includes("\n"); i++) {
+    if (i > 150) throw new Error("Chromium did not start within 15 s");
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  const browser = await chromium.connectOverCDP(`http://127.0.0.1:${readFileSync(at, "utf8").split("\n")[0]}`, { noDefaults: true });
+  return {
+    context: browser.contexts()[0],
+    async end() {
+      await browser.close();
+      p.kill();
+      await gone;
+    },
+  };
+}
+
+export async function startHarness(opts: { headless?: boolean; locale?: string; serverName?: string; work?: string; note?: string; asking?: Asking; plain?: boolean } = {}): Promise<Harness> {
   const dir = mkdtempSync(join(tmpdir(), "gmb-e2e-"));
   const work = opts.work === undefined ? undefined : join(dir, opts.work);
   if (work) mkdirSync(work, { recursive: true });
   const server = await startTestServer({ token: TOKEN, name: opts.serverName, home: dir, work, note: opts.note, asking: opts.asking });
   const url = server.url;
   const profile = mkdtempSync(join(tmpdir(), "gmb-profile-"));
-  const context = await chromium.launchPersistentContext(profile, {
+  const args = [`--disable-extensions-except=${EXTENSION}`, `--load-extension=${EXTENSION}`, `--lang=${opts.locale ?? "en-US"}`];
+  const plain = opts.plain ? await plainChromium(profile, args) : null;
+  const context = plain?.context ?? (await chromium.launchPersistentContext(profile, {
     channel: "chromium",
     headless: opts.headless ?? process.env.HEADED !== "1",
     viewport: { width: 1280, height: 900 },
     locale: opts.locale ?? "en-US",
-    args: [`--disable-extensions-except=${EXTENSION}`, `--load-extension=${EXTENSION}`, `--lang=${opts.locale ?? "en-US"}`],
-  });
+    args,
+  }));
   const first = context.serviceWorkers()[0] ?? (await context.waitForEvent("serviceworker"));
   const current = () => context.serviceWorkers().at(-1) ?? first;
   // the options page opens by itself after the install
@@ -83,10 +110,21 @@ export async function startHarness(opts: { headless?: boolean; locale?: string; 
         return (globalThis as unknown as { gmbToggleTab(id: number): Promise<boolean> }).gmbToggleTab(tab.id);
       }, page.url()),
     async close() {
-      await context.close();
+      await (plain ? plain.end() : context.close());
       server.close();
       rmSync(profile, { recursive: true, force: true });
       rmSync(dir, { recursive: true, force: true });
     },
   };
+}
+
+/** Ends the extension's service worker, as Chrome does when it had nothing to do or takes too much memory. */
+export async function killWorker(context: BrowserContext): Promise<void> {
+  const cdp = await context.browser()!.newBrowserCDPSession();
+  try {
+    const { targetInfos } = await cdp.send("Target.getTargets");
+    for (const t of targetInfos) if (t.type === "service_worker" && t.url.startsWith("chrome-extension://")) await cdp.send("Target.closeTarget", { targetId: t.targetId });
+  } finally {
+    await cdp.detach();
+  }
 }
