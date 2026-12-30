@@ -17,7 +17,7 @@ export interface AnswerServer {
   call(tool: string, args: Record<string, unknown>, timeoutMs: number, signal?: AbortSignal): Promise<CallToolResult>;
 }
 
-export interface AnswerPort {
+interface AnswerPort {
   post(e: AnswerEvent): void;
 }
 

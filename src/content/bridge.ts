@@ -680,7 +680,8 @@ export function startBridge(page: Page): () => void {
       }
       if (decision === "always") {
         known.policy = "auto";
-        void send<boolean>({ type: "alwaysAllow", tool: known.name }).then((ok) => {
+        const { serverId, original, name, fullName } = known;
+        void send<boolean>({ type: "alwaysAllow", tool: { serverId, original, name, fullName } }).then((ok) => {
           if (ok === false) problem(`Could not keep "Always allow" for ${known.name}: the settings were not saved.`);
         });
       }

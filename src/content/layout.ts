@@ -9,11 +9,11 @@
 // nor classes that tell a state (active, disabled, streaming), nor labels (a send button is labelled Stop while
 // the page writes).
 
-import { LAYOUTS_KEY, loadLayouts, storeLayout, type Layout, type Locator, type Pattern } from "../shared/layouts.ts";
+import { LAYOUTS_KEY, loadLayouts, storeLayout, validLayouts, type Layout, type Locator, type Pattern } from "../shared/layouts.ts";
 import { problem, problemOnce } from "../shared/report.ts";
 import { deepElements, isOurs, isShown, nameOf, NEW_CHAT_ID, NO_TEXT, parentOf, shadowOf, treesUnder } from "./page.ts";
 
-export { ROLES, type Layout, type Locator, type Pattern, type Role } from "../shared/layouts.ts";
+export { ROLES, type Layout, type Locator, type Role } from "../shared/layouts.ts";
 
 // ---------------------------------------------------------------------------------------------------------
 // What stays the same
@@ -304,23 +304,21 @@ export function textNodesIn(trees: Iterable<Element | ShadowRoot>, needle: strin
 // ---------------------------------------------------------------------------------------------------------
 // Storage
 
-export async function loadLayout(site = location.origin): Promise<Layout | null> {
+export async function loadLayout(): Promise<Layout | null> {
   try {
-    return (await loadLayouts())[site] ?? null;
+    return (await loadLayouts())[location.origin] ?? null;
   } catch (e) {
     problem("Could not read the learned layout of this site: the bridge guesses its parts.", e);
     return null;
   }
 }
 
-export async function saveLayout(layout: Layout | null, site = location.origin): Promise<void> {
-  await storeLayout(site, layout);
+export async function saveLayout(layout: Layout): Promise<void> {
+  await storeLayout(location.origin, layout);
 }
 
 /** The layout of this site from a storage change, or undefined when the change does not touch it. */
-export function layoutChange(changes: Record<string, chrome.storage.StorageChange>, site = location.origin): Layout | null | undefined {
+export function layoutChange(changes: Record<string, chrome.storage.StorageChange>): Layout | null | undefined {
   const c = changes[LAYOUTS_KEY];
-  if (!c) return undefined;
-  const l = (c.newValue as Record<string, Layout> | undefined)?.[site];
-  return l && l.v === 1 ? l : null;
+  return c && (validLayouts(c.newValue)[location.origin] ?? null);
 }

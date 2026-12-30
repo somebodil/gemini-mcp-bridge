@@ -6,7 +6,7 @@
 import { instructionsEndLine, MARK } from "./protocol.ts";
 
 /** A part of a message: code goes in as a code block of the box (its fence is the box's), text as paragraphs. */
-export type Block = { code: string; language: string } | { text: string };
+type Block = { code: string; language: string } | { text: string };
 
 /**
  * The blocks of `message`, in order: each fenced code block (a result is one) is code without its fence, and so are

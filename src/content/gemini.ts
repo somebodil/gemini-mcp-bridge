@@ -87,9 +87,14 @@ function responseId(el: HTMLElement, index: number): string {
   return m ? m[0] : `${location.pathname}#${index}`;
 }
 
+/** What the model wrote, without the buttons around it. */
+function contentOf(el: HTMLElement): HTMLElement {
+  return el.querySelector<HTMLElement>(SEL.responseContent) ?? el;
+}
+
 /** The reply as the user reads it (innerText forces a layout: only when it is needed). */
 function responseText(el: HTMLElement): string {
-  return (el.querySelector<HTMLElement>(SEL.responseContent) ?? el).innerText;
+  return contentOf(el).innerText;
 }
 
 /** Cheap: to notice that a reply is still being written. */
@@ -312,7 +317,7 @@ export class GeminiPage implements Page {
 
   replySoFar(): string | null {
     const reply = this.awaitedReply(responses(), queries())?.reply;
-    return reply ? textOf(reply.querySelector<HTMLElement>(SEL.responseContent) ?? reply) : null;
+    return reply ? textOf(contentOf(reply)) : null;
   }
 
   address(): string {
@@ -432,7 +437,7 @@ export class GeminiPage implements Page {
     const given = this.expecting?.given;
     this.unexpect();
     dbg("reply finished", id);
-    return { items: () => this.itemsOf(reply, id), text: () => textOf(reply.querySelector<HTMLElement>(SEL.responseContent) ?? reply), present: () => replyIds().has(id), given };
+    return { items: () => this.itemsOf(reply, id), text: () => textOf(contentOf(reply)), present: () => replyIds().has(id), given };
   }
 
   otherConversation(): void {
@@ -538,7 +543,7 @@ export class GeminiPage implements Page {
       // Gemini dropped the code fence: the card goes at the end of the reply
       const text = responseText(resp);
       const parsed = parseCalls([], text);
-      if (parsed.calls.length || parsed.problems.length) items.push({ card: this.cardFor(`${id}#text`, resp.querySelector<HTMLElement>(SEL.responseContent) ?? resp), ...parsed });
+      if (parsed.calls.length || parsed.problems.length) items.push({ card: this.cardFor(`${id}#text`, contentOf(resp)), ...parsed });
       // prose may name the key too, so nothing goes back to Gemini for it
       else if (looksLikeCall(text)) problem("The reply names mcp_call outside a code block, and no call could be read from it.", text.slice(0, 2000));
     }

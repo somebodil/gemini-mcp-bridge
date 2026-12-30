@@ -272,8 +272,9 @@ export class McpClient {
       throw this.failedFetch(body.method, sent, e);
     }
     if (!res.ok) {
-      done();
+      // with the timer on: a server may send the status and never end the text
       const text = (await res.text().catch(() => "")).slice(0, 300);
+      done();
       const refused = res.status === 401 || res.status === 403;
       // every error status, whatever the caller makes of it (400: the server could not read the message); a
       // refused token is the caller's to tell, once, with the server's name

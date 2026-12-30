@@ -124,7 +124,7 @@ function advice(e: unknown): string {
 function tools(settings: Settings) {
   return exposeTools(
     live().map((c) => ({ id: c.config.id, name: c.config.name, tools: c.tools })),
-    settings.policies,
+    settings,
   );
 }
 
@@ -187,7 +187,7 @@ async function callTool(name: string, args: Record<string, unknown>, approved: b
   if (!tool) return reply(false, noSuchTool(name, exposed.visible.map((t) => t.name)));
   // the settings as they are now: they may have changed while the servers listed their tools (the tool set to Ask
   // or Off)
-  const policy = policyOf((await loadSettings()).policies, name);
+  const policy = policyOf(await loadSettings(), tool);
   if (policy === "off") return reply(false, noSuchTool(name, exposed.visible.filter((t) => t.name !== name).map((t) => t.name)));
   if (policy !== "auto" && !approved) return reply(false, "This tool needs the user's approval.", true);
   const c = conns.get(tool.serverId);
@@ -500,15 +500,15 @@ chrome.runtime.onMessage.addListener((msg: Request, sender, sendResponse) => {
   }
   if (msg.type === "alwaysAllow") {
     // from a card on a chat page, not from anywhere else
-    if (!sender.tab || typeof msg.tool !== "string") {
+    if (!sender.tab) {
       problem('"Always allow" did not come from a tab with the bridge on: not kept.');
       sendResponse(false);
       return false;
     }
-    updateSettings((s) => alwaysAllow(s.policies, msg.tool)).then(
+    updateSettings((s) => alwaysAllow(s, msg.tool)).then(
       () => sendResponse(true),
       (e: unknown) => {
-        problem(`Could not keep "Always allow" for ${msg.tool}.`, e);
+        problem(`Could not keep "Always allow" for ${msg.tool.name}.`, e);
         sendResponse(false);
       },
     );

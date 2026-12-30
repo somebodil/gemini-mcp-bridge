@@ -1,7 +1,9 @@
 // Which tools Gemini sees, under which names, and how each may run.
 
-import { DEFAULT_POLICY, type ExposedTool, type Policy } from "./config.ts";
+import { DEFAULT_POLICY, type ExposedTool, type Policy, type Settings, type ToolId } from "./config.ts";
 import type { ToolInfo } from "./protocol.ts";
+
+type Policies = Pick<Settings, "toolPolicies" | "policies">;
 
 interface ServerTools {
   id: string;
@@ -11,18 +13,19 @@ interface ServerTools {
 
 /**
  * Tool names as Gemini sees them: the server's own name, with the server's name in front only when two servers
- * share it. A tool without a policy runs by itself (DEFAULT_POLICY); "off" ones are not shown to Gemini.
+ * share it. "off" ones are not shown to Gemini.
  */
-export function exposeTools(servers: ServerTools[], policies: Record<string, Policy>): { visible: ExposedTool[]; hidden: ExposedTool[] } {
+export function exposeTools(servers: ServerTools[], settings: Policies): { visible: ExposedTool[]; hidden: ExposedTool[] } {
   const count = new Map<string, number>();
   for (const s of servers) for (const t of s.tools) count.set(t.name, (count.get(t.name) ?? 0) + 1);
   const visible: ExposedTool[] = [];
   const hidden: ExposedTool[] = [];
   for (const s of servers) {
     for (const t of s.tools) {
-      const name = (count.get(t.name) ?? 0) > 1 ? `${s.name}__${t.name}` : t.name;
-      const tool: ExposedTool = { ...t, name, original: t.name, serverId: s.id, policy: policyOf(policies, name) };
-      (tool.policy === "off" ? hidden : visible).push(tool);
+      const fullName = `${s.name}__${t.name}`;
+      const id: ToolId = { serverId: s.id, original: t.name, name: (count.get(t.name) ?? 0) > 1 ? fullName : t.name, fullName };
+      const policy = policyOf(settings, id);
+      (policy === "off" ? hidden : visible).push({ ...t, ...id, policy });
     }
   }
   return { visible, hidden };
@@ -35,17 +38,35 @@ export function noSuchTool(name: string, available: string[]): string {
 }
 
 /** A value the record holds itself: a tool may be named "toString" or "constructor", which every object inherits. */
-export function own<T>(record: Record<string, T>, key: string): T | undefined {
+function own<T>(record: Record<string, T>, key: string): T | undefined {
   return Object.hasOwn(record, key) ? record[key] : undefined;
 }
 
-/** How a tool runs by the settings: its own policy, else DEFAULT_POLICY. */
-export function policyOf(policies: Record<string, Policy>, tool: string): Policy {
-  return own(policies, tool) ?? DEFAULT_POLICY;
+/** The tool's entry in `toolPolicies`: the same however many servers have a tool of its name. */
+const policyKey = (tool: ToolId) => `${tool.serverId}\n${tool.original}`;
+
+/**
+ * How a tool runs by the settings: as set for this very tool, else for a name it goes by, else DEFAULT_POLICY. Its
+ * name changes when a server with a tool of the same name comes or goes, and "Ask" or "Off" must not get lost with
+ * it: the choice for its other name counts too. The full name is this server's alone; the short one may have been
+ * another server's, so of the two the stricter counts while the tool goes by the short one.
+ */
+export function policyOf(settings: Policies, tool: ToolId): Policy {
+  const kept = own(settings.toolPolicies, policyKey(tool));
+  if (kept) return kept;
+  const full = own(settings.policies, tool.fullName);
+  if (full && tool.name === tool.fullName) return full;
+  const short = own(settings.policies, tool.original);
+  return (["off", "ask", "auto"] as const).find((p) => p === full || p === short) ?? DEFAULT_POLICY;
+}
+
+/** Keeps how a tool runs: for the tool, and for its name of now (a server removed and added again has a new id). */
+export function setPolicy(settings: Policies, tool: ToolId, policy: Policy): void {
+  settings.toolPolicies[policyKey(tool)] = policy;
+  settings.policies[tool.name] = policy;
 }
 
 /** "Always allow" pressed on a card: the tool is "Auto" from now on. An "Off" tool stays off: it was turned off after its card showed. */
-export function alwaysAllow(policies: Record<string, Policy>, tool: string): void {
-  if (own(policies, tool) === "off" || tool === "__proto__") return;
-  policies[tool] = "auto";
+export function alwaysAllow(settings: Policies, tool: ToolId): void {
+  if (policyOf(settings, tool) !== "off") setPolicy(settings, tool, "auto");
 }

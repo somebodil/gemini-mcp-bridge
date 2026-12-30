@@ -276,7 +276,7 @@ export interface ParseProblem {
   source?: string;
 }
 
-export interface ParseResult {
+interface ParseResult {
   calls: ParsedCall[];
   problems: ParseProblem[];
 }

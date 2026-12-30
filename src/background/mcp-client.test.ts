@@ -203,6 +203,24 @@ describe("protocol details", () => {
     }
   });
 
+  it("does not wait past the time limit, nor past a cancel, for an error whose text never ends", async (t) => {
+    t.mock.method(console, "error", () => undefined);
+    const s = await rawServer((_, res) => {
+      res.writeHead(500, { "content-type": "text/plain" });
+      res.write("half of the reason");
+    });
+    try {
+      const c = new McpClient({ url: s.url });
+      const http = (e: unknown) => e instanceof McpError && e.kind === "http" && e.status === 500;
+      await assert.rejects(c.callTool("t", {}, 300), http);
+      const ctrl = new AbortController();
+      setTimeout(() => ctrl.abort(), 100);
+      await assert.rejects(c.callTool("t", {}, 60_000, ctrl.signal), http);
+    } finally {
+      s.close();
+    }
+  });
+
   it("tells a connection that closed under a call from a server that is not there: the call may have run", async () => {
     const s = await rawServer((m, res) => {
       if (m.method === "tools/list") return void res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ jsonrpc: "2.0", id: m.id, result: { tools: [] } }));

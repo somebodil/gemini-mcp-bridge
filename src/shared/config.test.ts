@@ -34,6 +34,9 @@ describe("normalizeSettings", () => {
     // @ts-expect-error: a policy that does not exist
     const s = normalizeSettings({ policies: { a: "auto", b: "maybe", c: "off" }, enabled: undefined, autoSend: false });
     assert.deepEqual(s.policies, { a: "auto", c: "off" });
+    // settings of a version that had none
+    assert.deepEqual(s.toolPolicies, {});
+    assert.deepEqual(normalizeSettings({ toolPolicies: { "local\nrun": "ask", x: 1 } as never }).toolPolicies, { "local\nrun": "ask" });
     assert.equal(s.enabled, true);
     assert.equal(s.autoSend, false);
   });

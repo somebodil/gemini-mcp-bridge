@@ -52,7 +52,7 @@ export interface RoleResult {
   note?: string;
 }
 
-export interface LearnResult {
+interface LearnResult {
   /** Null when nothing worth keeping was found. */
   layout: Layout | null;
   roles: RoleResult[];

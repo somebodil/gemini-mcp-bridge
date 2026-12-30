@@ -15,7 +15,7 @@ import type { FlowView } from "./ui.ts";
 const LOST_MS = 10_000;
 
 /** What the bridge tells of the chat, and does for a message. */
-export interface ChatHost {
+interface ChatHost {
   /** The ids of the servers that take answers; null while none is connected. */
   servers(): string[] | null;
   /** The extension works in this chat (not turned off, not learning the page). */

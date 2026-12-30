@@ -22,7 +22,7 @@ const KEEP_SPANS_MS = 30_000;
 /** Interactions and frames written per flush; more are counted only. */
 const MAX_ITEMS = 10;
 
-export interface Span {
+interface Span {
   name: string;
   start: number;
   end: number;
@@ -80,7 +80,7 @@ export interface FrameEntry extends PerformanceEntry {
   scripts?: ScriptEntry[];
 }
 
-export interface Interaction {
+interface Interaction {
   kind: "click" | "key";
   start: number;
   /** The longest of its events: what Chrome counts for the interaction. */

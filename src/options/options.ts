@@ -21,7 +21,7 @@ import { h } from "../shared/dom.ts";
 import { roleName, statusView, t } from "../shared/i18n.ts";
 import { EXTRA_ROLES, LAYOUTS_KEY, loadLayouts, ROLES, storeLayout, validLayouts, type Layout, type Role } from "../shared/layouts.ts";
 import { failed, problem } from "../shared/report.ts";
-import { policyOf } from "../shared/tools.ts";
+import { policyOf, setPolicy } from "../shared/tools.ts";
 
 let settings: Settings;
 let state: BridgeState | undefined;
@@ -156,10 +156,10 @@ function renderTools(): void {
       ["off", t("optOff")],
     ] as const) {
       const o = h("option", { value: v }, label);
-      if (policyOf(settings.policies, tool.name) === v) o.selected = true;
+      if (policyOf(settings, tool) === v) o.selected = true;
       select.append(o);
     }
-    select.addEventListener("change", () => void update((s) => void (s.policies[tool.name] = select.value as Policy)));
+    select.addEventListener("change", () => void update((s) => setPolicy(s, tool, select.value as Policy)));
     return h("tr", {}, h("td", { class: "mono" }, tool.name), h("td", {}, select), h("td", { class: "muted small" }, (tool.description ?? "").slice(0, 200)));
   });
   box.replaceChildren(h("table", {}, h("tbody", {}, ...rows)));

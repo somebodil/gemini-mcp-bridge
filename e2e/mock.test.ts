@@ -489,6 +489,42 @@ describe("with a mock Gemini", () => {
     }
   });
 
+  it("keeps asking for a tool set to Ask when another server with a tool of its name goes, and its name changes", async () => {
+    const second = await startTestServer();
+    const page = await h.context.newPage();
+    try {
+      await h.setSettings({
+        servers: [
+          { id: "local", name: "local", url: h.url, token: TOKEN, enabled: true },
+          { id: "second", name: "second", url: second.url, token: "", enabled: true },
+        ],
+      });
+      // no choice made yet (the harness sets the test server's tools to Ask)
+      await h.worker.evaluate(async () => {
+        const all = await chrome.storage.local.get("settings");
+        await chrome.storage.local.set({ settings: { ...(all.settings as object), policies: {} } });
+      });
+      await page.goto(`chrome-extension://${new URL(h.worker.url()).host}/options.html`);
+      await page.getByRole("combobox", { name: "local__run_command" }).selectOption("ask");
+      await page.waitForFunction(async () => JSON.stringify((await chrome.storage.local.get("settings")).settings).includes('"local__run_command":"ask"'));
+      await page.locator(".server").nth(1).getByRole("checkbox").uncheck();
+      await page.locator(".server").first().getByRole("button", { name: "Test" }).click();
+      await page.getByRole("combobox", { name: "run_command", exact: true }).waitFor();
+      assert.equal(await page.getByRole("combobox", { name: "run_command", exact: true }).inputValue(), "ask");
+      await withMock([call("run_command", { command: "echo asked" }), "Done."], async ({ page }) => {
+        await say(page, "run it");
+        await cardButton(page, "Run");
+        await waitSent(page, 2);
+        const [first, results] = await sent(page);
+        assert.match(first, /- run_command: /);
+        assert.match(results, /#1 run_command → ok[\s\S]*asked/);
+      });
+    } finally {
+      await page.close();
+      second.close();
+    }
+  });
+
   it("tells the AI the working folder of a server started again in another folder", async () => {
     // without sessions, as local-mcp-bridge-server: only its instructions show that it started again
     const server = await startTestServer({ token: TOKEN, work: "/srv/a" });

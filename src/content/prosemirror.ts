@@ -10,7 +10,7 @@ import { caretToStart, selectAllIn, sleep, typeText, valueOf } from "./page.ts";
 export const isProseMirror = (ed: HTMLElement): boolean => ed.classList.contains("ProseMirror");
 
 /** Goes in front of a message whose code did not stay code, so that the AI does not take the page's backslashes for the text's. */
-export const ESCAPED_NOTE =
+const ESCAPED_NOTE =
   "[MCP Bridge · note: this page may have put a backslash before signs in this message, such as _ * ~ ` [ ] # - and \\ itself. " +
   "Those backslashes are not in the files and outputs below: leave them out when you use a name, a path or a text from here.]";
 

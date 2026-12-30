@@ -44,7 +44,7 @@ export const HELD_CALLS_MS = TEST_BUILD ? 4000 : 2 * 60_000;
 /** ... and the end of a reply without a call this long after the page last changed (a call that comes later is still taken). */
 export const HELD_MS = 10 * 60_000;
 
-export interface Sign {
+interface Sign {
   /** The page shows the sign now. */
   shown: boolean;
   /** It was seen off since the message was about to go out. */

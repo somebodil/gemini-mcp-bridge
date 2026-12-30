@@ -28,7 +28,9 @@ interface Behavior {
 export interface Settings extends Behavior {
   enabled: boolean;
   servers: ServerConfig[];
-  /** Per exposed tool name. A tool without an entry runs by itself (DEFAULT_POLICY). */
+  /** Per tool of a server (policyKey in tools.ts): the choice made for that very tool, whatever name it goes by now. */
+  toolPolicies: Record<string, Policy>;
+  /** Per exposed tool name: for a tool without an entry of its own. One with neither runs by itself (DEFAULT_POLICY). */
   policies: Record<string, Policy>;
   callTimeoutSec: number;
   /** The performance log (content/perf.ts): off unless the user turns it on. */
@@ -40,6 +42,7 @@ export const DEFAULT_URL = "http://127.0.0.1:7341/mcp";
 export const DEFAULT_SETTINGS: Settings = {
   enabled: true,
   servers: [{ id: "local", name: "local", url: DEFAULT_URL, token: "", enabled: true }],
+  toolPolicies: {},
   policies: {},
   autoSend: true,
   maxResultChars: 20000,
@@ -66,11 +69,16 @@ export async function updateSettings(change: (s: Settings) => void): Promise<Set
 
 const POLICIES = new Set<unknown>(["ask", "auto", "off"]);
 
+/** The entries of a stored record that say a policy. */
+function policiesIn(stored: unknown): Record<string, Policy> {
+  const policies: Record<string, Policy> = {};
+  if (typeof stored === "object" && stored) for (const [k, v] of Object.entries(stored)) if (POLICIES.has(v)) policies[k] = v as Policy;
+  return policies;
+}
+
 export function normalizeSettings(got: Partial<Settings> | undefined): Settings {
   const s = { ...DEFAULT_SETTINGS, ...(got ?? {}) };
   const num = (v: unknown, d: number, min: number, max: number) => (typeof v === "number" && Number.isFinite(v) ? Math.min(max, Math.max(min, Math.round(v))) : d);
-  const policies: Record<string, Policy> = {};
-  if (typeof s.policies === "object" && s.policies) for (const [k, v] of Object.entries(s.policies)) if (POLICIES.has(v)) policies[k] = v;
   return {
     enabled: s.enabled !== false,
     servers: Array.isArray(s.servers)
@@ -84,7 +92,8 @@ export function normalizeSettings(got: Partial<Settings> | undefined): Settings 
             enabled: x.enabled !== false,
           }))
       : DEFAULT_SETTINGS.servers,
-    policies,
+    toolPolicies: policiesIn(s.toolPolicies),
+    policies: policiesIn(s.policies),
     autoSend: s.autoSend !== false,
     maxResultChars: num(s.maxResultChars, DEFAULT_SETTINGS.maxResultChars, 1000, 200000),
     maxProgramMessages: num(s.maxProgramMessages, DEFAULT_SETTINGS.maxProgramMessages, 1, 1000),
@@ -123,9 +132,14 @@ export interface ServerState {
 export interface ExposedTool extends ToolInfo {
   /** Name of the tool on its server (the exposed name differs only when two servers have the same tool). */
   original: string;
+  /** The name it has then: the server's name in front. */
+  fullName: string;
   serverId: string;
   policy: Policy;
 }
+
+/** What says which tool it is: its place on its server, and the names it goes by. */
+export type ToolId = Pick<ExposedTool, "serverId" | "original" | "name" | "fullName">;
 
 export interface BridgeState {
   enabled: boolean;
@@ -143,7 +157,7 @@ export type Request =
   /** `hidden`: with the tools turned off (the options page lists them; a chat page has no use for them). */
   | { type: "getState"; refresh?: boolean; hidden?: boolean }
   /** "Always allow" on a card: the tool runs without asking from now on, in every tab (its policy becomes "auto"). */
-  | { type: "alwaysAllow"; tool: string }
+  | { type: "alwaysAllow"; tool: ToolId }
   | { type: "openOptions" }
   /** From the page script: turn the bridge off in its own tab. */
   | { type: "turnOff" }

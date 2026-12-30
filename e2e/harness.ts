@@ -38,6 +38,9 @@ export interface Harness {
   close(): Promise<void>;
 }
 
+/** Broken off (Ctrl+C, the test runner's time limit), a test ends by the exit handlers too. */
+for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.once(signal, () => process.exit(1));
+
 /**
  * A Chromium that Playwright only connects to, with none of its defaults: those have each page think that it is looked
  * at, and turn off that Chrome slows down the timers of tabs nobody looks at.
@@ -46,6 +49,7 @@ async function plainChromium(profile: string, args: string[]): Promise<{ context
   const own = ["--headless=new", `--user-data-dir=${profile}`, "--remote-debugging-port=0", "--no-first-run", "--no-default-browser-check", "--use-mock-keychain", "--password-store=basic", "--window-size=1280,900", "--disable-component-extensions-with-background-pages", "--disable-extensions-http-throttling", "--disable-component-update"];
   const p = spawn(chromium.executablePath(), [...own, ...args, "about:blank"], { stdio: "ignore" });
   const gone = new Promise((r) => p.once("exit", r));
+  process.once("exit", () => p.kill("SIGKILL"));
   const at = join(profile, "DevToolsActivePort");
   for (let i = 0; !existsSync(at) || !readFileSync(at, "utf8").includes("\n"); i++) {
     if (i > 150) throw new Error("Chromium did not start within 15 s");
@@ -69,6 +73,9 @@ export async function startHarness(opts: { headless?: boolean; locale?: string; 
   const server = await startTestServer({ token: TOKEN, name: opts.serverName, home: dir, work, note: opts.note, asking: opts.asking });
   const url = server.url;
   const profile = mkdtempSync(join(tmpdir(), "gmb-profile-"));
+  const removeFolders = () => {
+    for (const folder of [profile, dir]) rmSync(folder, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  };
   const args = [`--disable-extensions-except=${EXTENSION}`, `--load-extension=${EXTENSION}`, `--lang=${opts.locale ?? "en-US"}`];
   const plain = opts.plain ? await plainChromium(profile, args) : null;
   const context = plain?.context ?? (await chromium.launchPersistentContext(profile, {
@@ -78,6 +85,8 @@ export async function startHarness(opts: { headless?: boolean; locale?: string; 
     locale: opts.locale ?? "en-US",
     args,
   }));
+  // after the start: Playwright's own exit handler, which ends the browser, runs first
+  process.once("exit", removeFolders);
   const first = context.serviceWorkers()[0] ?? (await context.waitForEvent("serviceworker"));
   const current = () => context.serviceWorkers().at(-1) ?? first;
   // the options page opens by itself after the install
@@ -112,8 +121,8 @@ export async function startHarness(opts: { headless?: boolean; locale?: string; 
     async close() {
       await (plain ? plain.end() : context.close());
       server.close();
-      rmSync(profile, { recursive: true, force: true });
-      rmSync(dir, { recursive: true, force: true });
+      removeFolders();
+      process.off("exit", removeFolders);
     },
   };
 }
