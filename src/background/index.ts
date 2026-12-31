@@ -9,7 +9,8 @@ import type { ToolInfo } from "../shared/protocol.ts";
 import { failed, problem, problemOnce } from "../shared/report.ts";
 import { alwaysAllow, exposeTools, noSuchTool, policyOf, sameTool } from "../shared/tools.ts";
 import { Answerer, type AnswerServer } from "./answer.ts";
-import { McpClient, McpError, resultToText } from "./mcp-client.ts";
+import { McpClient, McpError, resultToText, type CallToolResult } from "./mcp-client.ts";
+import { Turns } from "./turns.ts";
 
 interface Conn {
   config: ServerConfig;
@@ -35,8 +36,19 @@ const LIST_MAX_AGE_MS = 30_000;
 /** A call names a tool that is not in the lists: they are fetched again only when one is older than this (a page
  * that names made-up tools over and over must not make every server list its tools each time). */
 const RELIST_MIN_AGE_MS = 5_000;
+/** A call that waited longer than this for its turn (turns.ts) is checked against the settings again. */
+const TURN_WAITED_MS = 50;
 /** How the local server is started, for what the AI is to tell the user. */
 const START_SERVER = "npx local-mcp-bridge-server --home .gemini --instructions GEMINI.md";
+
+/** The turns at each server, by its address: servers of the settings that share one share its connections. */
+const turns = new Map<string, Turns>();
+function turnsAt(url: string): Turns {
+  const { host } = new URL(url);
+  let t = turns.get(host);
+  if (!t) turns.set(host, (t = new Turns()));
+  return t;
+}
 
 const identity = (c: ServerConfig) => JSON.stringify([c.url, c.token]);
 
@@ -185,24 +197,41 @@ async function callTool(name: string, args: Record<string, unknown>, approved: T
     tool = exposed.visible.find((t) => t.name === name);
   }
   if (!tool) return reply(false, noSuchTool(name, exposed.visible.map((t) => t.name)));
-  // the settings as they are now: they may have changed while the servers listed their tools (the tool set to Ask
-  // or Off)
-  const policy = policyOf(await loadSettings(), tool);
-  if (policy === "off") return reply(false, noSuchTool(name, exposed.visible.filter((t) => t.name !== name).map((t) => t.name)));
   // the name may have gone to another server's tool while the card waited (one server turned off, the other on)
   if (approved && !sameTool(approved, tool)) return reply(false, `Not run: ${name} is now a tool of another MCP server than the one the user approved the call for. Call it again if it is still what you want.`);
-  if (policy !== "auto" && !approved) return reply(false, "This tool needs the user's approval.", true);
+  // the settings as they are now: they may have changed while the servers listed their tools, or while the call waited
+  // for its turn (the tool set to Ask or Off, all turned off)
+  const mayNot = async (): Promise<CallReply | undefined> => {
+    const s = await loadSettings();
+    const policy = s.enabled ? policyOf(s, tool) : "off";
+    if (policy === "off") return reply(false, noSuchTool(name, exposed.visible.filter((t) => t.name !== name).map((t) => t.name)));
+    return policy !== "auto" && !approved ? reply(false, "This tool needs the user's approval.", true) : undefined;
+  };
+  const no = await mayNot();
+  if (no) return no;
   const c = conns.get(tool.serverId);
   if (!c) return reply(false, `The MCP server that has ${name} is not connected now, so the call did not run. Tell the user (the local server is started with: ${START_SERVER}), and call again when they say it runs.`);
   // the page may have gone while the lists were fetched
   if (signal.aborted) return reply(false, "Cancelled.");
   Object.assign(context, { server: c.config.url, tool: tool.original, callTimeoutSec: settings.callTimeoutSec });
+  let done: (() => void) | undefined;
   try {
+    const asked = Date.now();
+    done = await turnsAt(c.config.url).call(signal);
+    if (Date.now() - asked > TURN_WAITED_MS) {
+      Object.assign(context, { waitedForTurnMs: Date.now() - asked });
+      const now = await mayNot();
+      if (now) return now;
+      if (conns.get(tool.serverId) !== c) return reply(false, `The MCP server that has ${name} was turned off or changed in the settings before the call was sent, so it did not run.`);
+    }
     const r = await c.client.callTool(tool.original, args, settings.callTimeoutSec * 1000, signal);
     return reply(!r.isError, resultToText(r));
   } catch (e) {
-    if (e instanceof McpError && (e.kind === "network" || e.kind === "lost" || e.kind === "http")) c.status = "error";
+    // a call its page gave up says nothing of the server
+    if (!signal.aborted && e instanceof McpError && (e.kind === "network" || e.kind === "lost" || e.kind === "http")) c.status = "error";
     return reply(false, `${e instanceof Error ? e.message : String(e)}${advice(e)}`, false, e);
+  } finally {
+    done?.();
   }
 }
 
@@ -337,6 +366,8 @@ async function chatId(tabId: number): Promise<string> {
   return `${browser}-${tabId}`;
 }
 
+const NOTHING_CAME: CallToolResult = { content: [{ type: "text", text: "{}" }] };
+
 /** The endpoint for answers of the server `id`, with the settings as they are at each call. */
 function answerServer(id: string, tabId: number): AnswerServer {
   let client: McpClient | undefined;
@@ -356,7 +387,23 @@ function answerServer(id: string, tabId: number): AnswerServer {
         client = new McpClient({ url, headers: headersFor(cfg) });
         made = identity(cfg);
       }
-      return client.callTool(tool, args, timeoutMs, signal);
+      const at = client;
+      const call = (a: Record<string, unknown>, ms: number, s?: AbortSignal) => at.callTool(tool, a, ms, s);
+      const chat = String(args.chat);
+      const all = turnsAt(cfg.url);
+      if (args.leaving === true) all.leave(chat);
+      if (tool !== "wait_for_message" || args.leaving === true) return call(args, timeoutMs, signal);
+      const longest = Number(args.wait_seconds) * 1000;
+      const turn = await all.wait(chat, longest, signal);
+      try {
+        return await call({ ...args, wait_seconds: turn.ms / 1000 }, timeoutMs - longest + turn.ms, signal ? AbortSignal.any([signal, turn.signal]) : turn.signal);
+      } catch (e) {
+        // its place was needed: as if the wait had ended with nothing, and the page asks again
+        if (turn.signal.aborted && !signal?.aborted) return NOTHING_CAME;
+        throw e;
+      } finally {
+        turn.done();
+      }
     },
   };
 }

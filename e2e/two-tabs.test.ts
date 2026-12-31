@@ -1,5 +1,5 @@
 // The bridge on in two tabs at once: each has its own chat, its own messages of programs and its own cards, and what
-// the user presses in one is for that one.
+// the user presses in one is for that one. And in eight: more than Chrome opens connections to a server.
 
 import assert from "node:assert/strict";
 import { existsSync, readFileSync, rmSync } from "node:fs";
@@ -97,16 +97,17 @@ async function open(name: string): Promise<Tab> {
   throw new Error("the tab never waited for messages");
 }
 
-async function withTabs(fn: (a: Tab, b: Tab) => Promise<void>): Promise<void> {
+/** The names are hexadecimal: they are in the address of a chat. */
+async function withAll(names: string[], fn: (tabs: Tab[]) => Promise<void>): Promise<void> {
   const tabs: Tab[] = [];
   try {
-    tabs.push(await open("a"));
-    tabs.push(await open("b"));
-    await fn(tabs[0], tabs[1]);
+    for (const name of names) tabs.push(await open(name));
+    await fn(tabs);
   } finally {
     for (const t of tabs) await t.p.close();
   }
 }
+const withTabs = (fn: (a: Tab, b: Tab) => Promise<void>) => withAll(["a", "b"], ([a, b]) => fn(a, b));
 
 /** The tool's policy, and a moment for the tabs to hear of it. */
 async function policy(p: Policy, b: Tab): Promise<void> {
@@ -253,4 +254,46 @@ describe("cards of two tabs at once", () => {
       second.close();
     }
   });
+});
+
+describe("eight tabs open to programs", () => {
+  const eight = Array.from({ length: 8 }, (_, i) => `a${i}`);
+
+  /** The server took none of them for closed. */
+  const kept = (tabs: Tab[]) => assert.deepEqual(tabs.map((t) => t.asking.lost), tabs.map(() => 0));
+
+  it("each waits again and again, and answers what it is asked, with and without tools", () =>
+    withAll(eight, async (tabs) => {
+      await h.setSettings({ maxProgramMessages: 1000, ...auto("run_command") });
+      const began = Date.now();
+      await Promise.all(
+        tabs.map(async (t) => {
+          whole(t, await ask(t));
+          gave(t, await ask(t, run(`out-${t.name}`)), `out-${t.name}`);
+        }),
+      );
+      const took = Date.now() - began;
+      assert.ok(took < 15_000, `took ${took} ms`);
+      assert.deepEqual(ran().sort(), eight.map((name) => `out-${name}`));
+      const waits = tabs.map((t) => t.asking.waits);
+      await tabs[0].p.waitForTimeout(4000);
+      for (const [i, t] of tabs.entries()) assert.ok(t.asking.waits > waits[i], `${t.name} waits no more`);
+      kept(tabs);
+    }));
+
+  it("six long tools at once hold up neither the others' answers nor their waits, and the sixth runs after one of them", () =>
+    withAll(eight, async (tabs) => {
+      await h.setSettings({ maxProgramMessages: 1000, ...auto("run_command") });
+      h.server.running.most = 0;
+      const long = tabs.slice(0, 6).map((t) => ask(t, { tool: "run_command", command: `sleep 8; echo out-${t.name}` }));
+      for (let i = 0; h.server.running.now < 5 && i < 200; i++) await tabs[0].p.waitForTimeout(30);
+      for (const t of tabs.slice(6)) {
+        const began = Date.now();
+        whole(t, await ask(t));
+        assert.ok(Date.now() - began < 5000, `${t.name} answered after ${Date.now() - began} ms`);
+      }
+      for (const [i, r] of (await Promise.all(long)).entries()) gave(tabs[i], r, `out-${tabs[i].name}`);
+      assert.equal(h.server.running.most, 5);
+      kept(tabs);
+    }));
 });

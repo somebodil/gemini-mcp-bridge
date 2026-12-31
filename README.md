@@ -174,6 +174,7 @@ An AI agent on your computer (Claude Code, for example) can ask the chat in a ta
     - Another chat page needs its New chat button known (below).
 - When Gemini calls tools on the way, they run by your settings (*Auto*, *Ask*, *Off*), and the agent gets the last reply.
 - The agent can stop its message (with 0.18.0 and later). One that is not in the chat yet does not go in. Otherwise the extension presses the page's stop button, ends the tool Gemini runs for it, and sends no result back. What you began in the chat yourself goes on.
+- It can be on in many tabs at once (tried with 20): each answers what it is asked itself. All tabs together run at most five tools at a time on one server, since Chrome opens only six connections to it; a further call starts when one of them ends, and its time limit counts from then.
 - An answer is not lost when the server is started again or the agent's connection breaks off: the extension keeps it until the server has it.
 - After 20 messages in a row with nothing from you in the chat (*Behavior* in the options), the next is refused, and the line above the corner button offers **Let it go on**.
 - When the chat stops because Gemini wrote only calls that cannot be read, three replies in a row ([How it works](#how-it-works)), the agent is told so at once. Until you press **Continue** or write in the chat, its next questions are refused with the reason; one in a new chat goes through.

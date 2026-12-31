@@ -68,11 +68,11 @@ describe("real Gemini", { skip: !live && "set GMB_LIVE=1 to run against gemini.g
   it("finds a word that only a file on this computer holds", { timeout: 240_000 }, async () => {
     const word = `zebra-${randomBytes(3).toString("hex")}`;
     writeFileSync(join(h.dir, "note-for-gemini.txt"), `The magic word is ${word}.\n`);
-    await h.setSettings({ policies: { list_directory: "auto", read_file: "auto" } });
+    await h.setSettings({ policies: { run_command: "off", write_file: "off", list_directory: "auto", read_file: "auto" } });
     const { page, editor } = await openGemini(h);
     await page.locator("gmb-status").waitFor({ state: "attached" });
     // the pill shows the tools once the extension reached the server
-    await page.waitForFunction(() => document.querySelector("gmb-status")?.shadowRoot?.textContent?.includes("4 tools"), null, { timeout: 15_000 });
+    await page.waitForFunction(() => document.querySelector("gmb-status")?.shadowRoot?.textContent?.includes("2 tools"), null, { timeout: 15_000 });
     await editor.click();
     await page.keyboard.type(`What is the magic word in the .txt file in the folder ${h.dir} on my computer?`);
     await page.keyboard.press("Enter");
@@ -154,9 +154,9 @@ describe("real Gemini in generic mode", { skip: !live && "set GMB_LIVE=1 to run 
   it("finds the word with nothing but the generic page rules", { timeout: 240_000 }, async () => {
     const word = `otter-${randomBytes(3).toString("hex")}`;
     writeFileSync(join(h.dir, "note-for-gemini.txt"), `The magic word is ${word}.\n`);
-    await h.setSettings({ policies: { list_directory: "auto", read_file: "auto" } });
+    await h.setSettings({ policies: { run_command: "off", write_file: "off", list_directory: "auto", read_file: "auto" } });
     const { page, editor } = await openGemini(h, asUnknown((line) => process.env.GMB_LOGS && console.log(line)));
-    await page.waitForFunction(() => document.querySelector("gmb-status")?.shadowRoot?.textContent?.includes("4 tools"), null, { timeout: 15_000 });
+    await page.waitForFunction(() => document.querySelector("gmb-status")?.shadowRoot?.textContent?.includes("2 tools"), null, { timeout: 15_000 });
     await editor.click();
     await page.keyboard.type(`What is the magic word in the .txt file in the folder ${h.dir} on my computer?`);
     await page.keyboard.press("Enter");
@@ -189,10 +189,10 @@ describe("real Gemini as an unknown page, learned first", { skip: !live && "set 
   it("learns the page from the test message, then finds the word with what it learned", { timeout: 360_000 }, async () => {
     const word = `otter-${randomBytes(3).toString("hex")}`;
     writeFileSync(join(h.dir, "note-for-gemini.txt"), `The magic word is ${word}.\n`);
-    await h.setSettings({ policies: { list_directory: "auto", read_file: "auto" } });
+    await h.setSettings({ policies: { run_command: "off", write_file: "off", list_directory: "auto", read_file: "auto" } });
     const logs: string[] = [];
     const { page, editor } = await openGemini(h, asUnknown((line) => logs.push(line)));
-    await page.waitForFunction(() => document.querySelector("gmb-status")?.shadowRoot?.textContent?.includes("4 tools"), null, { timeout: 15_000 });
+    await page.waitForFunction(() => document.querySelector("gmb-status")?.shadowRoot?.textContent?.includes("2 tools"), null, { timeout: 15_000 });
 
     // learning: the test message goes in where the user clicks, and out with the send button
     const learnBox = page.locator("gmb-status .learn");

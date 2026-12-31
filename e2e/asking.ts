@@ -9,6 +9,10 @@ type Replied = { id: string; text: string; is_error?: boolean; stopped?: boolean
 type Reply = { text: string; isError: boolean; stopped?: boolean; inChat?: boolean; note?: string };
 type Waited = { message?: { id: string; from: string; text: string; new_chat?: boolean; opened?: boolean }; cancelled?: string; stop?: string };
 
+/** The server takes a page for closed that is not back this long after its wait ended, or broke off. */
+const BACK_MS = 10_000;
+const BROKEN_MS = 2000;
+
 export class Asking {
   /** The states the extension told, one after the other, each with the message it was at (two alike in a row once). */
   readonly states: string[] = [];
@@ -16,6 +20,9 @@ export class Asking {
   last: Told | null = null;
   /** Waits so far. */
   waits = 0;
+  /** How often the server would have taken the page for closed, while it was not. */
+  lost = 0;
+  private back: ReturnType<typeof setTimeout> | undefined;
   private open: ((w: Waited) => void) | null = null;
   private next: Waited["message"] | null = null;
   /** The message handed over last. */
@@ -58,6 +65,7 @@ export class Asking {
 
   private wait(t: Told, signal: AbortSignal): Promise<Waited> {
     this.waits++;
+    clearTimeout(this.back);
     // the page was loaded anew while it opened a new chat: the new page gets the message again, once
     if (this.last?.state === "opening" && this.last.working_on === this.given?.id && !t.working_on && this.given && this.answers.has(this.given.id) && !this.given.opened) this.next = { ...this.given, opened: true };
     this.last = t;
@@ -68,13 +76,16 @@ export class Asking {
     if (t.working_on && !this.answers.has(t.working_on)) return Promise.resolve({ cancelled: t.working_on });
     if (t.working_on && t.working_on === this.stopped && !t.stopping) return Promise.resolve({ stop: this.stopped });
     return new Promise((resolve) => {
-      const done = (w: Waited) => {
-        if (this.open === done) this.open = null;
+      const done = (w: Waited, broken = false) => {
+        if (this.open === done) {
+          this.open = null;
+          this.back = setTimeout(() => this.lost++, broken ? BROKEN_MS : BACK_MS).unref();
+        }
         clearTimeout(timer);
         resolve(w);
       };
       const timer = setTimeout(() => done({}), (t.wait_seconds ?? 20) * 1000);
-      signal.addEventListener("abort", () => done({}));
+      signal.addEventListener("abort", () => done({}, true));
       this.open = done;
       this.hand();
     });
