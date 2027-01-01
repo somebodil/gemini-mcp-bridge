@@ -173,6 +173,42 @@ describe("a program stops its message", () => {
       { opts: { newChat: "dead" } },
     ));
 
+  it("while the page does not take the message: it goes out of the input box at once", () =>
+    withChat(
+      ["One.", "Three."],
+      async (p) => {
+        await asking.ask("First");
+        // the page's send button does nothing
+        await p.evaluate(() => document.querySelector(".send-button")?.addEventListener("click", (e) => (window as unknown as { __dead: boolean }).__dead && e.stopImmediatePropagation(), true));
+        await p.evaluate(() => ((window as unknown as { __dead: boolean }).__dead = true));
+        const answer = asking.ask("Second");
+        await p.waitForFunction(() => document.querySelector(".ql-editor")!.textContent.includes("Second"));
+        await p.waitForTimeout(1500);
+        const from = Date.now();
+        asking.stop();
+        assert.deepEqual(await answer, { text: "", isError: false, stopped: true, inChat: false });
+        assert.ok(Date.now() - from < 6000, `${Date.now() - from} ms`);
+        await p.evaluate(() => ((window as unknown as { __dead: boolean }).__dead = false));
+        assert.equal((await asking.ask("Third")).text, "Three.");
+        assert.equal((await sent(p)).length, 2);
+      },
+    ));
+
+  it("on the way to a new chat that opens all the same: the next message is not taken for one of the chat before", () =>
+    withChat(
+      ["One.", "Three."],
+      async (p) => {
+        await asking.ask("First");
+        const answer = asking.ask("Second", "Claude Code", true);
+        await told("opening");
+        asking.stop();
+        assert.deepEqual(await answer, { text: "", isError: false, stopped: true, inChat: false });
+        assert.equal((await asking.ask("Third")).text, "Three.");
+        assert.equal((await sent(p)).length, 2);
+      },
+      { opts: { newChat: "slow" } },
+    ));
+
   it("while a result waits for the user, who writes: the result is dropped, their text stays", () =>
     withChat(
       [call("sleep 2; echo hi"), "For you."],

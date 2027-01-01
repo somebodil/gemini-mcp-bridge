@@ -4,7 +4,7 @@ import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { chromium, type BrowserContext, type Page, type Worker } from "playwright";
+import { chromium, type BrowserContext, type Page, type Route, type Worker } from "playwright";
 import type { Settings } from "../src/shared/config.ts";
 import { DEFAULT_SETTINGS } from "../src/shared/config.ts";
 import { startTestServer, TOOLS, type Answers, type TestServer } from "./test-server.ts";
@@ -15,6 +15,12 @@ export const TOKEN = "e2e-token-0123456789abcdef";
 
 /** Settings where these tools run without asking (the others of the test server are asked about: setSettings). */
 export const auto = (...tools: string[]): Partial<Settings> => ({ policies: Object.fromEntries(tools.map((t) => [t, "auto"])) });
+
+/**
+ * Gives the page as Gemini's server does: to itself only. Of a request by the extension's worker nothing is to be seen
+ * (Cross-Origin-Resource-Policy, which Chromium does not mind where a test gives the answer).
+ */
+export const asGemini = (body: string) => (route: Route) => (route.request().serviceWorker() ? route.abort("blockedbyresponse") : route.fulfill({ contentType: "text/html", body }));
 
 export interface Harness {
   context: BrowserContext;
@@ -65,7 +71,7 @@ async function plainChromium(profile: string, args: string[]): Promise<{ context
   };
 }
 
-export async function startHarness(opts: { headless?: boolean; locale?: string; serverName?: string; work?: string; note?: string; asking?: Answers; plain?: boolean } = {}): Promise<Harness> {
+export async function startHarness(opts: { headless?: boolean; locale?: string; serverName?: string; work?: string; note?: string; asking?: Answers; plain?: boolean; args?: string[] } = {}): Promise<Harness> {
   const dir = mkdtempSync(join(tmpdir(), "gmb-e2e-"));
   const work = opts.work === undefined ? undefined : join(dir, opts.work);
   if (work) mkdirSync(work, { recursive: true });
@@ -75,7 +81,7 @@ export async function startHarness(opts: { headless?: boolean; locale?: string; 
   const removeFolders = () => {
     for (const folder of [profile, dir]) rmSync(folder, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   };
-  const args = [`--disable-extensions-except=${EXTENSION}`, `--load-extension=${EXTENSION}`, `--lang=${opts.locale ?? "en-US"}`];
+  const args = [`--disable-extensions-except=${EXTENSION}`, `--load-extension=${EXTENSION}`, `--lang=${opts.locale ?? "en-US"}`, ...(opts.args ?? [])];
   const plain = opts.plain ? await plainChromium(profile, args) : null;
   const context = plain?.context ?? (await chromium.launchPersistentContext(profile, {
     channel: "chromium",

@@ -7,6 +7,7 @@ import {
   describeTool,
   formatResults,
   instructionsEndLine,
+  isAiError,
   looksLikeCall,
   MARK,
   parseBlock,
@@ -300,6 +301,14 @@ describe("more of the parser", () => {
     assert.equal(looksLikeCall("the mcp_call blocks"), false);
     assert.equal(looksLikeCall("log({'event': 'mcp_call:done'})"), false);
     assert.equal(looksLikeCall('"mcp_call" without an object'), false);
+  });
+
+  it("knows a reply that is only an error of Gemini's own", () => {
+    assert.equal(isAiError("I encountered an error doing what you asked. Could you try again?"), true);
+    assert.equal(isAiError("I\u2019m having a hard time fulfilling your request. Can I help you with something else instead?`\n"), true);
+    assert.equal(isAiError("요청을 처리하는 데 어려움이 있습니다. 대신 다른 것을 도와드릴까요?"), true);
+    assert.equal(isAiError("The log says: I encountered an error doing what you asked. Could you try again?"), false);
+    assert.equal(isAiError(""), false);
   });
 
   it("is not stopped by a brace that never closes", () => {

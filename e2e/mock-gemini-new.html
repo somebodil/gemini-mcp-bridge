@@ -1,0 +1,206 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>Mock of the new Gemini</title>
+    <style>
+      body { font: 14px sans-serif; margin: 0; padding: 16px 16px 120px; }
+      form { position: fixed; left: 16px; right: 16px; bottom: 16px; display: flex; gap: 8px; background: #fff; }
+      [data-test-id="prompt-input"] { flex: 1; border: 1px solid #999; min-height: 24px; max-height: 60px; overflow: auto; }
+      [data-test-id="prompt-input"] p { margin: 0; }
+      [role="dialog"] { position: fixed; top: 40px; left: 40px; background: #eee; padding: 16px; }
+    </style>
+  </head>
+  <body>
+    <nav><a data-test-id="new-chat-button" href="/app">New chat</a></nav>
+    <main data-test-id="chat-container">
+      <div data-chat-container=""><article></article></div>
+      <form>
+        <div data-test-id="prompt-input" contenteditable="true" role="textbox" data-lexical-editor="true"><p><br /></p></div>
+        <span id="go"></span>
+      </form>
+    </main>
+    <script>
+      // The parts of the new page of gemini.google.com the extension relies on (what Google gives some browsers since the
+      // end of 2026), and what it does otherwise than the other: its box drops the line breaks of typed text and keeps
+      // those of a paste, an answer is "settled" while it is still shown part by part, JSON is drawn as a tree, and what
+      // is closed waits for its animation, which in a tab nobody looks at (window.__opts.unseen) does not go on.
+      window.__sent = [];
+      window.__replies = window.__replies || [];
+      const O = window.__opts || {};
+      const $ = (s) => document.querySelector(s);
+      const make = (tag, attrs = {}, ...inner) => {
+        const e = document.createElement(tag);
+        for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+        e.append(...inner);
+        return e;
+      };
+      if (O.unseen) {
+        Object.defineProperty(document, "hidden", { value: true });
+        let frames = 0;
+        window.requestAnimationFrame = () => ++frames;
+        window.cancelAnimationFrame = () => undefined;
+      }
+      let chat = $("article");
+      const ed = $("[data-test-id=prompt-input]");
+      const text = () => [...ed.children].map((p) => p.textContent).join("\n").trim();
+      const paragraphs = (t) => t.split("\n").map((l) => make("p", { dir: "ltr" }, l ? make("span", { "data-lexical-text": "true" }, l) : make("br")));
+      const put = (nodes) => {
+        ed.replaceChildren(...(nodes.length ? nodes : [make("p", {}, make("br"))]));
+        buttons();
+      };
+      ed.addEventListener("paste", (e) => {
+        e.preventDefault();
+        const t = e.clipboardData.getData("text/plain");
+        const all = !getSelection().isCollapsed;
+        put([...paragraphs(t), ...(all || !text() ? [] : [...ed.children])]);
+      });
+      ed.addEventListener("input", () => {
+        if (ed.children.length !== 1 || /\n/.test(ed.textContent)) put(paragraphs(ed.textContent.replace(/\n/g, "")));
+        buttons();
+      });
+      ed.addEventListener("keydown", (e) => {
+        if (e.key !== "Enter" || e.shiftKey) return;
+        e.preventDefault();
+        send();
+      });
+      let writing = null;
+      /** One button or the other, or none. */
+      function buttons() {
+        const id = writing ? "stop-button" : text() ? "send-button" : "";
+        if ($("#go").firstChild?.dataset.testId === id) return;
+        const b = make("button", { type: "button", "data-test-id": id }, id);
+        b.addEventListener("click", () => (writing ? writing.stop() : send()));
+        $("#go").replaceChildren(...(id ? [b] : []));
+      }
+
+      function dialog(id, yes, no) {
+        const d = make("div", { role: "dialog", "data-test-id": id, "data-open": "" }, make("h2", {}, id === "sign-in-nudge-dialog" ? "Sign in to keep chatting" : "Clear current chat & create new one?"), make("button", { "data-test-id": "cancel-button" }, "Not now"), make("button", { "data-test-id": "confirm-button" }, "Yes"));
+        const close = (then) => () => {
+          d.removeAttribute("data-open");
+          d.setAttribute("data-closed", "");
+          d.setAttribute("data-ending-style", "");
+          then?.now?.();
+          const fade = d.animate([{ opacity: 1 }, { opacity: 0 }], { duration: O.unseen ? 1e9 : 100 });
+          void fade.finished.then(() =>
+            requestAnimationFrame(() => {
+              d.remove();
+              then?.after?.();
+            }),
+          );
+        };
+        d.children[1].addEventListener("click", close(no));
+        d.children[2].addEventListener("click", close(yes));
+        document.body.append(d);
+      }
+
+      $("nav a").addEventListener("click", (e) => {
+        e.preventDefault();
+        if (chat.children.length) dialog("reset-chat-signed-out-dialog", { now: () => chat.replaceChildren() });
+      });
+
+      let asked = false;
+      function send() {
+        const message = text();
+        if (!message || writing) return;
+        if (O.asks && !asked && window.__sent.length === 1) {
+          asked = true;
+          return dialog("sign-in-nudge-dialog", undefined, { after: send });
+        }
+        window.__sent.push(message);
+        const id = Math.random().toString(16).slice(2).padStart(16, "0").slice(0, 16);
+        const reply = make("section", { "aria-label": "Gemini", "data-test-id": "model-response", "data-turn-status": "pending" }, make("div", { "data-testid": "chat-thought-card" }, "Thinking…"));
+        const bubble = make("div", { "data-testid": "user-prompt-content" }, ...message.split("\n").map((l) => make("p", { dir: "ltr" }, l || " ")));
+        chat.append(make("div", { "data-testid": "latest-turn-exchange", id }, make("section", { "aria-label": "You", "data-test-id": "user-query" }, make("div", { "data-testid": "user-prompt-bubble" }, bubble)), reply));
+        put([]);
+        const answer = window.__replies.shift() ?? "Nothing more to say.";
+        // "(lost)": the network broke off right after the message: the page could not load the conversation, and never does
+        if (answer === "(lost)") {
+          writing = { stop() {} };
+          buttons();
+          setTimeout(() => {
+            writing = null;
+            chat.replaceChildren(make("div", { role: "alert" }, make("h1", {}, "This conversation couldn’t load"), make("button", {}, "Retry")));
+            chat = make("article");
+            buttons();
+          }, 300);
+          return;
+        }
+        // "(gives up) One.": the network was gone: the page wrote "One.", or nothing, gave the answer up and says so there
+        const gaveUp = answer.match(/^\(gives up\) ?(.*)$/);
+        const parts = (gaveUp ? gaveUp[1] : answer).split(/(?=\n\n)/);
+        const settle = () => {
+          writing = null;
+          reply.dataset.turnStatus = "settled";
+          reply.append(make("div", { role: "toolbar", "data-testid": "chat-response-action-bar" }, make("button", {}, "content_copy")));
+          buttons();
+        };
+        writing = {
+          stop() {
+            clearTimeout(timer);
+            settle();
+          },
+        };
+        buttons();
+        const giveUp = () => {
+          writing = null;
+          reply.dataset.turnStatus = "failed";
+          const card = make("div", { "data-test-id": "response-failure-inline-card", role: "status" }, make("span", { "aria-hidden": "true" }, "warning"), make("span", { "data-test-id": "response-failure-inline-message" }, gaveUp[1] ? "Can't complete this request. Try again later." : "Can't reach Gemini."), make("button", { type: "button", "data-test-id": "response-failure-inline-retry-button" }, "Retry"));
+          if (!gaveUp[1]) reply.replaceChildren(make("div", { "data-model-response-turn-id": "" }));
+          reply.lastChild.append(make("div", { "data-hide-from-message-actions": "" }, card));
+          buttons();
+        };
+        let timer = setTimeout(() => {
+          if (gaveUp && !gaveUp[1]) return giveUp();
+          reply.dataset.turnStatus = "streaming";
+          const busy = make("div", { "aria-busy": "true" });
+          reply.replaceChildren(make("div", { "data-model-response-turn-id": `r_${id}` }, busy));
+          busy.append(...draw(parts.shift()));
+          timer = setTimeout(() => {
+            if (gaveUp) return giveUp();
+            // all of it came: the rest is shown part by part
+            settle();
+            const more = () => {
+              if (!parts.length) return busy.removeAttribute("aria-busy");
+              busy.append(...draw(parts.shift()));
+              setTimeout(more, 1500);
+            };
+            setTimeout(more, 1500);
+          }, window.__delay ?? 300);
+        }, 200);
+      }
+
+      /** A part of an answer as the page draws it. */
+      function draw(md) {
+        const t = md.trim();
+        const code = t.match(/^```([a-z]*)\n([^]*)\n```$/);
+        if (!code) {
+          const items = t.match(/^\d+\. .*$/gm);
+          if (items) return [make("ol", {}, ...items.map((i) => make("li", {}, make("div", { "data-hide-from-message-actions": "" }, make("span", {}, i.match(/^\d+\./)[0])), i.replace(/^\d+\. /, ""))))];
+          return [make("p", { dir: "ltr" }, t)];
+        }
+        const pre = make("pre", {}, make("code", { "data-testid": "code-content" }));
+        if (code[1] !== "json") {
+          pre.firstChild.textContent = `${code[2]}\n`;
+          return [make("div", { "data-testid": "code-block" }, make("div", {}, make("span", {}, code[1].replace(/^./, (c) => c.toUpperCase()) || "Plaintext"), make("button", {}, "content_copy")), pre)];
+        }
+        const pane = make("div", { hidden: "" }, pre);
+        const row = (level, words) => make("div", { role: "row", "aria-level": level }, make("div", { role: "gridcell" }, make("button", {}, "keyboard_arrow_down"), make("span", {}, words)));
+        const rows = [row(1, "{"), ...code[2].split(/[{},]+/).filter((x) => x.trim()).map((x) => row(2, x.replace(/"(\w+)":/g, "$1:")))];
+        const tab = (name, on) => make("button", { role: "tab", "aria-selected": String(on) }, make("span", {}, name));
+        const tabs = [tab("Tree", true), tab("Code", false)];
+        tabs[1].addEventListener("click", () => {
+          tabs[0].setAttribute("aria-selected", "false");
+          tabs[1].setAttribute("aria-selected", "true");
+          setTimeout(() => {
+            pane.hidden = false;
+            tree.remove();
+            pre.firstChild.textContent = `${code[2]}\n`;
+          }, 200);
+        });
+        const tree = make("div", { role: "treegrid" }, ...rows);
+        return [make("div", { "data-testid": "json-yaml-tree-view" }, make("div", { "data-testid": "code-block-header-mode-toggle" }, make("span", {}, "JSON"), ...tabs), tree, pane)];
+      }
+    </script>
+  </body>
+</html>

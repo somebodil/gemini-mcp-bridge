@@ -24,12 +24,22 @@ interface ChatHost {
   free(newChat: boolean): boolean;
   /** A call of the chat's AI runs. */
   running(): boolean;
+  /** The page is about to be loaded anew: what comes now is for the page that comes in its place. */
+  leaves(): boolean;
   /** Whom the chat waits for now: the user, who writes or has to press something, or the AI, which answers. */
   waitsFor(): WaitsFor | undefined;
   /** Stopped after replies with nothing but calls that could not be read: nothing goes into this conversation till the user goes on. */
   stuck(): boolean;
   /** An exchange goes on: a reply is awaited, a call runs or waits for Run, results wait for the user. */
   busy(): boolean;
+  /**
+   * The message was taken, and the page shows no reply to it and does not write one; "dropped": nor does it show the
+   * message; "back": it put it back into the input box; "hangs": it goes on writing, and nothing comes; "lost": it shows the
+   * conversation no more, and is loaded anew once the message is over. Only where it is known how the page looks.
+   */
+  noAnswer(): "none" | "dropped" | "back" | "hangs" | "lost" | null;
+  /** The reply is not awaited any more. */
+  giveUp(): void;
   /** Opens a new chat, as long as it is `wanted`; `opened`: the page was loaded anew on the way there. */
   newChat(opened: boolean, wanted: () => boolean): Promise<NewChat>;
   /** The chat on the page has no message yet. */
@@ -38,7 +48,7 @@ interface ChatHost {
    * Puts the message in and sends it, as long as it is `wanted`. "held": the user began to write meanwhile, or it is not
    * wanted any more; nothing went in. `first`: only as the first message of the chat, "notEmpty" where it has others.
    */
-  send(text: string, first: boolean, wanted: () => boolean): Promise<"sent" | "held" | "failed" | "notEmpty">;
+  send(text: string, first: boolean, wanted: () => boolean): Promise<ProgramSend>;
   /** Ends the exchange of the message that was sent: the AI's writing, its calls, and that their results go back. */
   stop(): Promise<Stopped>;
   /** Has the user show the page's New chat button; undefined where the page is known (gemini.google.com). */
@@ -49,6 +59,12 @@ interface ChatHost {
   /** Runs what waits for time to pass: the page's own timers are slowed down now. */
   pulse(): void;
 }
+
+/**
+ * How a send went; an object where the page's input box cut the message (the characters it takes, and those there were,
+ * with what went in front), or where the page asks the user something and does not go on (`anew`: it is loaded anew).
+ */
+export type ProgramSend = "sent" | "held" | "failed" | "notEmpty" | { takes: number; of: number } | { asks: string; anew: boolean };
 
 /** How an exchange was ended: the reply as far as it was written, or all of it (`whole`) where it was finished just then. */
 export interface Stopped {
@@ -305,12 +321,16 @@ export class Programs {
   private wait(line: Line, anew = false): void {
     const state = this.stateOf(line);
     // whom the chat waits for is said of the message only
-    const mine = line.message !== null && line.stage !== "over" && line.stage !== "opening" && line.stage !== "sending";
+    const mine = line.message !== null && state !== "opening" && line.stage !== "over" && line.stage !== "opening" && line.stage !== "sending";
+    // it goes in at the next step, and waits for nobody
+    const goes = line.stage === "held" && this.host.free(this.opensFirst(line));
     // one that waits behind another server's message waits for the AI's answer to that
-    line.wait(state, !mine ? undefined : this.now && this.now !== line ? "ai" : this.host.waitsFor(), anew);
+    line.wait(state, !mine ? undefined : this.now && this.now !== line ? "ai" : goes ? undefined : this.host.waitsFor(), anew);
   }
 
   private stateOf(line: Line): ChatState {
+    // the server then keeps a message that is not in the chat for the page that comes
+    if (this.host.leaves() && (!line.message || line.stage === "held")) return "opening";
     if (this.host.running()) return "running";
     if (!line.message) return "ready";
     return line.stage === "held" || line.stage === "opening" ? line.stage : "answering";
@@ -392,6 +412,10 @@ export class Programs {
       return true;
     }
     if (how === "held") now.stage = "held";
+    else if (how === "offline") {
+      problem(`No new chat was opened for ${m.from}: the page's site cannot be reached.`);
+      this.over({ error: "Not sent: no new chat could be opened, since the page's site cannot be reached. The network may be down. Send it again in a while." });
+    }
     else this.noChat(m.from, how);
     return false;
   }
@@ -432,13 +456,33 @@ export class Programs {
     } else if (now.stopping) this.notSent(now);
     else if (how === "held") now.stage = "held";
     else if (how === "notEmpty") this.noChat(m.from, "failed");
-    else this.over({ error: "The message could not be put into the chat or sent there: the page did not take it." });
+    else if (typeof how === "object" && "asks" in how)
+      this.over({ error: `Not sent: the page asks the user something, and takes no message till they have answered: "${how.asks.slice(0, 300)}". ${how.anew ? "The question was answered and did not go away, so the page is loaded anew now. Signed out, its conversation is gone with that. Send the message again in some seconds, with all that AI needs to know." : "Tell the user to answer it in that tab, and send the message again then."}` });
+    else if (typeof how === "object")
+      this.over({
+        error: `Not sent: the message is too long for the chat's input box, which takes about ${how.takes.toLocaleString("en-US")} characters at once; with what the extension puts in front of it, it has ${how.of.toLocaleString("en-US")}. Nothing went into the chat. Make it shorter, send it in parts, or have that AI read a file with its tools.`,
+      });
+    else this.over({ error: "The message could not be put into the chat or sent there: the page did not take it. The network may be down. Nothing was sent; send it again in a while." });
     this.step();
     this.host.render();
   }
 
   private watch(line: Line): void {
-    if (this.host.busy()) this.aliveAt = Date.now();
+    const none = this.host.noAnswer();
+    if (none === "lost") {
+      this.host.giveUp();
+      this.over({ error: "The page lost the conversation, as Gemini does when the network breaks off right after a message, and is loaded anew. Signed out, its conversation is gone with that. Send the message again, with all that AI needs to know." });
+    } else if (none === "hangs") {
+      problem("Gemini's page goes on writing and shows nothing new: it is stopped.");
+      void this.host.stop().then(({ note }) => {
+        if (line === this.now) this.over({ error: `The page stood still in the middle of the answer, as Gemini does when the network broke off or the computer slept, and was stopped.${note ? ` ${note}` : ""} Send the message again.` });
+      });
+    } else if (none) {
+      problem(`Gemini ${none === "back" ? "gave a message of a program back" : "gave no answer to a message of a program"}: it is not writing, and the page shows no reply.`);
+      this.host.giveUp();
+      if (none === "back") return this.over({ error: "The page did not send the message: it put it back into its input box, as Gemini does when the network fails. The box is empty again. Send it again, in a moment." });
+      this.over({ error: `${none === "dropped" ? "The page took the message and dropped it: it shows neither the message nor an answer. This conversation takes no more messages" : "The message is in the chat, but its AI gave no answer: the page is not writing, and shows no reply. Send it again; where that gets no answer either, this conversation takes no more messages"} (so it is with Gemini, signed out, after an answer was stopped while it was being written). Send it with "new_chat": true then, and with all that AI needs to know.` });
+    } else if (this.host.busy()) this.aliveAt = Date.now();
     else if (Date.now() - this.aliveAt > LOST_MS && line === this.now) this.over({ error: "The message is in the chat, but no finished answer to it was found there." });
   }
 
@@ -449,6 +493,13 @@ export class Programs {
     line.reply("text" in r ? { ...r, isError: false } : { text: r.error, isError: true });
     this.now = null;
     this.step();
+  }
+
+  /** The page's AI gave its answer up, and the page says so: what was written before that is no whole answer. */
+  gaveUp(said: string, text: string): void {
+    const why = `The page says: "${said.slice(0, 200)}" So it is with Gemini where the network was gone for a while.`;
+    if (text.trim()) this.over({ text, stopped: { inChat: true, note: `Its AI broke off in the middle of the answer. ${why} Send the message again for a whole one.` } });
+    else this.over({ error: `The message is in the chat, but its AI gave no answer. ${why} Send the message again.` });
   }
 
   /** The user went to another conversation: a message that waits goes there, one that was sent got no answer. */

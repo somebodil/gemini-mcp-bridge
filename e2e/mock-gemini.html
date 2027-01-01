@@ -11,6 +11,7 @@
       .input { position: fixed; left: 16px; right: 16px; bottom: 16px; display: flex; gap: 8px; }
       rich-textarea { flex: 1; display: block; border: 1px solid #999; min-height: 24px; }
       .ql-editor { outline: none; padding: 4px; }
+      .pending { display: none; }
     </style>
   </head>
   <body>
@@ -28,8 +29,9 @@
       let chat = document.getElementById("chat");
       const ed = document.querySelector(".ql-editor");
       // The New chat link of the side bar, to the address of a new chat (of the same Gem in a Gem's chat). Options
-      // (window.__opts.newChat): "none": there is none; "dead": it does nothing; "asks": a dialog asks first, as signed
-      // out; "old": the old messages are there again a moment later, and when the page is loaded anew.
+      // (window.__opts.newChat): "none": there is none; "dead": it does nothing; "slow": it takes a moment; "asks": a dialog asks first, as signed
+      // out; "asks on": so too, but in a tab nobody looks at, where the dialog waits for its animation and the chat
+      // stays; "old": the old messages are there again a moment later, and when the page is loaded anew.
       const O = window.__opts || {};
       const HOME = location.pathname.match(/^\/gem\/[^/]+/)?.[0] ?? "/app";
       if (O.newChat !== "none") {
@@ -41,15 +43,24 @@
           e.preventDefault();
           window.__pressed = (window.__pressed ?? 0) + 1;
           if (O.newChat === "dead") return;
+          if (O.newChat === "slow") return void setTimeout(window.__newChat, 800);
+          // "fetches": the address changes at once, the messages go when there is a network
+          if (O.newChat === "fetches") {
+            history.pushState({}, "", HOME);
+            // a request the test answers itself comes through without a network too
+            const go = () => (navigator.onLine ? window.__newChat() : setTimeout(go, 500));
+            return void go();
+          }
           if (O.newChat === "old") {
             const old = [...chat.children];
             sessionStorage.setItem("old", "1");
             window.__newChat();
             setTimeout(() => chat.append(...old), 200);
-          } else if (O.newChat === "asks") {
+          } else if (O.newChat?.startsWith("asks")) {
             const d = document.createElement("reset-chat-signed-out-dialog");
             d.innerHTML = `<gem-button data-test-id="cancel-button"><button>Cancel</button></gem-button><gem-button data-test-id="confirm-button"><button>New chat</button></gem-button>`;
             d.querySelector("[data-test-id=confirm-button] button").addEventListener("click", () => {
+              if (O.newChat === "asks on") return;
               d.remove();
               window.__newChat();
             });
@@ -65,20 +76,74 @@
         const blocks = [...ed.children].filter((c) => c.tagName === "P" || c.tagName === "DIV");
         return blocks.length ? blocks.map((b) => b.textContent).join("\n") : ed.textContent;
       };
+      let emptied = 0;
       new MutationObserver(() => {
         model = lines();
+        if (!model.trim()) emptied++;
+        // window.__opts.takes: the box takes so many characters, and cuts the rest
+        if (model.length > O.takes) {
+          model = model.slice(0, O.takes);
+          ed.replaceChildren(Object.assign(document.createElement("p"), { textContent: model }));
+        }
         ed.classList.toggle("ql-blank", !model.trim());
       }).observe(ed, { subtree: true, childList: true, characterData: true });
 
+      // window.__opts.lazy: what the first message needs is loaded in an idle callback, as Gemini does, and nobody looks
+      // at the tab: Chrome runs none there
+      let loaded = !O.lazy;
+      if (O.lazy) {
+        Object.defineProperty(document, "hidden", { value: true });
+        window.requestIdleCallback = () => 1;
+      }
+      let answeredNo = false;
+      function askSignIn() {
+        const d = document.createElement(O.asks === "no" ? "some-dialog" : "sign-in-nudge-dialog");
+        d.setAttribute("role", "dialog");
+        d.innerHTML = `<h1>Sign in to keep chatting</h1><gem-button data-test-id="cancel-button"><button>Not now</button></gem-button><gem-button data-test-id="confirm-button"><button>Sign in</button></gem-button>`;
+        d.querySelector("[data-test-id=confirm-button] button").addEventListener("click", () => (window.__signIn = true));
+        d.querySelector("button").addEventListener("click", () => {
+          window.__declined = (window.__declined ?? 0) + 1;
+          if (O.asks === "stays") return;
+          setTimeout(() => {
+            d.remove();
+            answeredNo = true;
+            send();
+          }, 800);
+        });
+        return document.body.append(d);
+      }
       function send() {
         const text = model.trim();
         if (!text) return;
+        // window.__opts.deaf: the button does nothing for the second message, till its text is put in anew
+        if (O.deaf && window.__sent.length === 1 && emptied < 2) return;
+        if (!loaded) return void requestIdleCallback(() => {
+          loaded = true;
+          send();
+        });
+        // window.__opts.asks: before that message goes out, the page asks to sign in, as Gemini does signed out ("stays": and the answer changes nothing; "no": in
+        // a dialog the extension does not know); each press of Send while it asks opens one more
+        if (O.asks && !answeredNo && window.__sent.length === 1) return askSignIn();
+        // window.__opts.back: without a network the box is emptied, and the text is in it again a moment later, with an
+        // error; so for so many presses of Send. "late": much later. "too": the message goes out, and its text comes back
+        if (O.back === "too" || (window.__sent.length && O.back === "late") || (window.__sent.length && O.back > 0 && O.back--)) {
+          const again = () => ed.replaceChildren(...text.split("\n").map((t) => Object.assign(document.createElement("p"), { textContent: t })));
+          setTimeout(again, O.back === "late" ? 1500 : 150);
+          if (O.back !== "too") {
+            window.__failed = (window.__failed ?? 0) + 1;
+            // window.__opts.takesBack: and the address is that of a new chat again
+            if (O.takesBack) setTimeout(() => history.replaceState({}, "", HOME), 50);
+            if (O.back === "late") O.back = 0;
+            ed.innerHTML = "<p><br></p>";
+            return;
+          }
+        }
         window.__sent.push(text);
         ed.innerHTML = "<p><br></p>";
         model = "";
         addQuery(text);
         // a new chat gets an id of its own (the first one 0123456789abcdef; in another tab, window.__tab says which)
-        if (!/\/[0-9a-f]{8,}$/.test(location.pathname)) history.pushState({}, "", `${HOME}/${window.__tab ?? "0"}123456789abcde${(15 + window.__chatGen).toString(16)}`);
+        if (!/\/[0-9a-f]{8,}$/.test(location.pathname)) history.pushState({}, "", `${HOME}/${O.tab ?? window.__tab ?? "0"}123456789abcde${(15 + window.__chatGen).toString(16)}`);
         sb.classList.replace("submit", "stop");
         // the extension's test message (learning the page) gets the code block it asks for, as Gemini
         const test = text.match(/"gmb_test":\s*"([^"]+)"/);
@@ -86,13 +151,83 @@
         const chatNow = window.__chatGen;
         const finish = () => {
           if (!sb.classList.contains("stop")) return;
-          sb.classList.replace("stop", "submit");
+          // window.__opts.frame: with the answer there, the page ends its writing in an animation frame
+          if (O.frame) requestAnimationFrame(() => sb.classList.replace("stop", "submit"));
+          else sb.classList.replace("stop", "submit");
           // the user went to another chat meanwhile: the reply belongs to the old one
-          if (chatNow === window.__chatGen && !window.__stream) addResponse(reply);
+          // window.__opts.asks "early": the question is there before the next message
+          if (O.asks === "early" && window.__sent.length === 1) askSignIn();
+          // window.__opts.busy: the answer says that it is still being drawn in, as Gemini's in a hidden tab
+          if (chatNow === window.__chatGen && !window.__stream) addResponse(reply).setAttribute("aria-busy", String(!!O.busy));
           window.__finished?.();
         };
         // Stop ends the reply at once, with what was written so far
         window.__stop = finish;
+        // a reply "(hangs)": the page writes for ever; Stop takes the message away. "(hangs on)": Stop does nothing
+        if (reply.startsWith("(hangs")) {
+          window.__stop = () => {
+            if (reply === "(hangs on)") return;
+            sb.classList.replace("stop", "submit");
+            chat.lastElementChild.remove();
+          };
+          return;
+        }
+        // a reply "(broken 26) One.|Two.": the network broke off after "One.", and "Two." comes after so many seconds ("never").
+        // The page writes on till then, but ends its writing in an animation frame before
+        const broken = reply.match(/^\(broken (\d+|never)\) (.*)\|(.*)$/);
+        if (broken) {
+          const [, after, there, rest] = broken;
+          const end = () => sb.classList.replace("stop", "submit");
+          const el = addResponse(there);
+          el.setAttribute("aria-busy", "true");
+          requestAnimationFrame(end);
+          if (after !== "never")
+            setTimeout(() => {
+              fill(el, there + rest);
+              end();
+            }, after * 1000);
+          return;
+        }
+        // a reply "(pauses) One.|Two.|Three.": Google's server pauses twice in the middle. The page asks for the answer over a
+        // connection it closes when all of it is there, and ends its writing in an animation frame, whenever one runs
+        const pauses = reply.match(/^\(pauses\) (.*)\|(.*)\|(.*)$/);
+        if (pauses) {
+          const [, one, two, three] = pauses;
+          const ask = (what) => fetch(`/v1/processSession?VER=8${what}`, { method: "POST" });
+          const end = () => sb.classList.replace("stop", "submit");
+          ask("&RID=1");
+          const el = addResponse(one);
+          el.setAttribute("aria-busy", "true");
+          setTimeout(() => {
+            fill(el, one + two);
+            requestAnimationFrame(end);
+          }, 6500);
+          setTimeout(() => {
+            fill(el, one + two + three);
+            ask("&RID=2&TYPE=terminate");
+            requestAnimationFrame(end);
+          }, 16000);
+          return;
+        }
+        // a reply "(gives up) One.": the page wrote "One." and gave the answer up, and says so under it
+        const gaveUp = reply.match(/^\(gives up\) ?(.*)$/);
+        if (gaveUp) {
+          const el = addResponse(gaveUp[1]);
+          setTimeout(() => {
+            el.insertAdjacentHTML("afterend", `<user-notice><response-failure-notice><div role="status"><span class="failure-message">Can't complete this request (1). Try again later.</span><button type="button"> Retry </button></div></response-failure-notice></user-notice>`);
+            sb.classList.replace("stop", "submit");
+          }, 600);
+          return;
+        }
+        // a reply "(none)": the page writes for a moment, and then has no reply; "(dropped)": nor the message, as Gemini,
+        // signed out, in a conversation where an answer was stopped while it was written
+        if (reply === "(none)" || reply === "(dropped)") {
+          setTimeout(() => {
+            sb.classList.replace("stop", "submit");
+            if (reply === "(dropped)") chat.lastElementChild.remove();
+          }, 600);
+          return;
+        }
         // __stream: the reply is there while it is written, growing, and Stop leaves it as it is then
         if (window.__stream) {
           const began = Date.now();
@@ -121,7 +256,8 @@
           chat.style.display = "none";
           chat.after(fresh);
           chat = fresh;
-        } else chat.replaceChildren();
+          // window.__opts.fades: in a tab nobody looks at, the old messages stay where they are
+        } else if (!O.fades) chat.replaceChildren();
       };
       // like opening another conversation from the sidebar: other address, other messages
       window.__openOld = (messages) => {
@@ -167,6 +303,8 @@
       };
       function fill(mc, md) {
         mc.replaceChildren();
+        // what the page makes of an answer itself is given as HTML
+        if (md.startsWith("<")) return void (mc.innerHTML = md);
         // a block still being written has no closing fence yet
         const parts = md.split(/```[a-z]*\n([\s\S]*?)(?:```|$)/);
         parts.forEach((part, i) => {
@@ -185,6 +323,8 @@
             mc.append(p);
           }
         });
+        // window.__opts.pending: as in a tab nobody looks at, all is in the page, and only the first part is drawn
+        if (O.pending) [...mc.children].slice(1).forEach((c) => c.classList.add("pending"));
       }
       if (O.newChat === "old" && sessionStorage.getItem("old")) window.addResponse("An old answer.");
       for (const md of window.__initial || []) window.addResponse(md);

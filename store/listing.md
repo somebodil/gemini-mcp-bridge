@@ -85,7 +85,7 @@ Gemini MCP Bridge는 웹의 Gemini(gemini.google.com, Gemini Enterprise, 다른 
 
 - `storage`: keeps the user's settings (MCP server addresses and tokens, the choice for each tool), per conversation a hash of the tool list already sent, and, for chat pages the user asked the extension to learn, CSS selectors to find their input box, buttons and messages again, and what two of the buttons are called.
 - Host permissions `http://127.0.0.1/*`, `http://localhost/*`: the extension sends the tool calls to MCP servers on the user's own computer, at the addresses the user enters. No other host.
-- `activeTab` and `scripting`: when the user clicks the extension's icon in a tab, the page script goes into that tab only. It reads the replies to find tool calls, shows the approval cards, and types the results into the input box. No site is reached without that click; there are no content scripts declared for any site.
+- `activeTab` and `scripting`: when the user clicks the extension's icon in a tab, the page script goes into that tab only. It reads the replies to find tool calls, shows the approval cards, and types the results into the input box. In a tab the user opens to programs on their computer, a small function goes into the page itself, so that it also sends their messages while nobody looks at the tab. No site is reached without that click; there are no content scripts declared for any site.
 
 **Remote code:** No. All code is in the package.
 

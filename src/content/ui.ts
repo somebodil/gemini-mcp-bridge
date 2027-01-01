@@ -760,6 +760,7 @@ export class Pill {
 
 const PAGE_CSS = `
 .gmb-hidden-line { display: none !important; }
+[data-gmb-whole] .pending { display: revert !important; }
 .gmb-chip { display: inline-flex; align-items: center; gap: 6px; margin: 2px 0 4px; padding: 2px 10px; border-radius: 999px;
   font-size: 12px; line-height: 20px; cursor: pointer; user-select: none; background: rgba(127,127,127,.16); opacity: .9; }
 .gmb-chip:hover, .gmb-chip:focus-visible { opacity: 1; }

@@ -297,7 +297,9 @@ async function send(a: Ask, newChat: boolean): Promise<string | null> {
   }
 }
 
-const stateOf = (r: Said) => r.text.match(/^state: (.+)/)?.[1] ?? (r.text.startsWith("There is no message") ? "unknown" : `? ${r.text.slice(0, 80)}`);
+/** Also just after the server started, when the chat may still tell of the message. */
+const notKnown = (r: Said) => /^(There is no message|This MCP server was started)/.test(r.text);
+const stateOf = (r: Said) => r.text.match(/^state: (.+)/)?.[1] ?? (notKnown(r) ? "unknown" : `? ${r.text.slice(0, 80)}`);
 const OVER = ["finished", "stopped", "failed"];
 
 /** Waits till the message is over. "unknown": the server that had it is gone, and the page did not have it either. */
@@ -310,7 +312,7 @@ async function untilOver(id: string, a: Ask, userAtIt = false): Promise<{ state:
     if (OVER.includes(state)) return { state, text: r.text };
     if (state === "unknown") {
       unknown ||= Date.now();
-      if (Date.now() - unknown > 25_000) return { state, text: r.text };
+      if (Date.now() - unknown > 35_000) return { state, text: r.text };
       await sleep(500);
     } else unknown = 0;
     // the user sees that a part of what they typed on is still there, and sends it
@@ -327,7 +329,7 @@ async function untilOver(id: string, a: Ask, userAtIt = false): Promise<{ state:
 
 async function checkAnswer(id: string, a: Ask, again = false): Promise<void> {
   const r = await callThrough("chat_read", { id });
-  if (again && r.text.startsWith("There is no message")) return;
+  if (again && notKnown(r)) return;
   if (r.error || r.parts.length !== 2 || bare(r.parts[1]) !== bare(answerOf(a)))
     defect(`the answer to ${a.n}${again ? ", read again," : ""} is not its own: ${r.parts.length > 1 ? `${r.parts[1].slice(0, 120)} ... ${r.parts[1].slice(-120)} (${r.parts[1].length} characters)` : r.text.slice(0, 300)}`);
   else count(again ? "read again" : "answers read");

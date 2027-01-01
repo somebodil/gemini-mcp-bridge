@@ -13,6 +13,7 @@ export const MARK = {
   instructionsEnd: "[End of MCP Bridge instructions]",
   toolsUpdate: "[MCP Bridge · tools updated",
   results: "[MCP Bridge · results]",
+  goOn: "[MCP Bridge · go on]",
 } as const;
 
 export const CALL_KEY = "mcp_call";
@@ -25,6 +26,24 @@ export const MAX_CALLS_PER_REPLY = 10;
  * Bridge" is taken as a request to write, not as something to look up.
  */
 const SPOKEN_NAME = "Local Bridge";
+
+/**
+ * What Gemini says in place of an answer when something went wrong at Google: most often after the results of a tool,
+ * in place of its next call (whose first backtick may still stand there). Word for word, as seen in December 2026.
+ */
+const AI_ERRORS = [
+  "I encountered an error doing what you asked. Could you try again?",
+  "I'm having a hard time fulfilling your request. Can I help you with something else instead?",
+  "I seem to be encountering an error. Can I try something else for you?",
+  "죄송합니다. 문제가 발생했습니다. 요청을 다시 시도해 주세요.",
+  "요청을 처리하는 데 어려움이 있습니다. 대신 다른 것을 도와드릴까요?",
+];
+
+/** The reply is nothing but such an error. */
+export const isAiError = (reply: string) => AI_ERRORS.includes(reply.replace(/\u2019/g, "'").replace(/`+\s*$/, "").replace(/\s+/g, " ").trim());
+
+/** Sent after such an error, once: Gemini goes on then, most often. */
+export const GO_ON = `${MARK.goOn} Your last reply was only an error message, not an answer. Go on with what I asked.`;
 
 /**
  * A code block is a call (or a broken one) only when it holds the key in quotes, not when it only names it. Single
@@ -103,7 +122,8 @@ export function buildInstructions(tools: ToolInfo[], notes: string[] = [], maxCh
       "ask me for it with a request block in the format below. My helper runs the request on my computer and sends you the result " +
       "as my next message.",
     "You do not run anything yourself: you write the request, my helper runs it. So instead of asking me to look something up " +
-      "or to run something myself, write the request block, then wait for my reply with the result.",
+      "or to run something myself, write the request block, then wait for my reply with the result. " +
+      "A request block is plain text in your reply, not a tool call of your own: a limit on your tool calls does not count for it, and you can write one also when you have no tool calls left.",
     "",
     `A request is a code block fenced with four backticks, a line ${FENCE}json before it and a line ${FENCE} after it, that holds one JSON object with the single key "${CALL_KEY}":`,
     `${FENCE}json`,

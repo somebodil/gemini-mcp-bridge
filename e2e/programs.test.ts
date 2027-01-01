@@ -123,6 +123,33 @@ describe("a program asks the chat", () => {
       assert.ok(asking.states.includes("answering m1"), asking.states.join());
     }));
 
+  it("has the AI go on, once for each message, when it answers with nothing but an error of its own", () => {
+    const error = "I encountered an error doing what you asked. Could you try again?";
+    return withChat(
+      [call("run_command", { command: "echo hi" }), `${error}\u0060`, "The command said hi.", error, error, error, "Yes."],
+      async (p) => {
+        assert.deepEqual(await asking.ask("Run it."), { text: "The command said hi.", isError: false });
+        // no better the second time: the program is told what the AI says
+        assert.deepEqual(await asking.ask("And now?"), { text: error, isError: false });
+        const s = await sent(p);
+        assert.deepEqual(s.map((x) => x.startsWith(MARK.goOn)), [false, false, true, false, true]);
+        // the user's own message is theirs to send again; what comes of a call after that is not
+        await p.evaluate((r) => (window as unknown as MockWindow).__replies.unshift(r[0], r[1], r[2]), [error, call("run_command", { command: "echo ho" }), error]);
+        await editor(p).click();
+        await p.keyboard.type("Mine");
+        await p.keyboard.press("Enter");
+        await waitSent(p, 6);
+        await p.waitForTimeout(2500);
+        assert.equal((await sent(p)).length, 6);
+        await p.keyboard.type("Mine again");
+        await p.keyboard.press("Enter");
+        await waitSent(p, 9);
+        assert.deepEqual((await sent(p)).slice(6).map((x) => (x === "Mine again" ? "mine" : x.slice(0, MARK.goOn.length))), ["mine", MARK.results, MARK.goOn].map((x) => x.slice(0, MARK.goOn.length)));
+      },
+      { settings: auto("run_command") },
+    );
+  });
+
   it("gives back the last answer when the AI used tools on the way, and says that a call runs", () =>
     withChat(
       [call("run_command", { command: "sleep 1; echo hi" }), "The command said hi."],
@@ -199,6 +226,8 @@ describe("a program asks the chat", () => {
         answer = asking.ask("Second");
         await waitSent(p, 2);
         await p.waitForTimeout(600);
+        // the user does it: without a click or a key the page itself went back to a new chat
+        await p.mouse.click(2, 2);
         await p.evaluate(() => (window as unknown as MockWindow).__newChat());
         const left = await answer;
         assert.ok(left.isError && /another conversation/.test(left.text), left.text);

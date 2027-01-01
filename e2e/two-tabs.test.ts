@@ -8,7 +8,7 @@ import { after, before, beforeEach, describe, it } from "node:test";
 import type { Page } from "playwright";
 import type { Policy } from "../src/shared/config.ts";
 import { AskingMany, type Asking } from "./asking.ts";
-import { auto, startHarness, TOKEN, type Harness } from "./harness.ts";
+import { auto, killWorker, startHarness, TOKEN, type Harness } from "./harness.ts";
 import { startTestServer } from "./test-server.ts";
 
 let h: Harness;
@@ -258,6 +258,24 @@ describe("cards of two tabs at once", () => {
 
 describe("eight tabs open to programs", () => {
   const eight = Array.from({ length: 8 }, (_, i) => `a${i}`);
+
+  it("let in all at the same moment, each stays open to programs, also when the worker starts anew", () =>
+    withAll(eight, async (tabs) => {
+      const all = (what: (t: Tab) => Promise<unknown>) => Promise.all(tabs.map(what));
+      const press = (t: Tab) => t.p.evaluate(() => document.querySelector("gmb-status")?.shadowRoot?.querySelector<HTMLElement>("input[data-switch=programs]")?.click());
+      const allowed = () => h.worker.evaluate(async () => ((await chrome.storage.session.get("programTabs")).programTabs as number[]).length);
+      const comes = async (n: number) => {
+        for (let i = 0; (await allowed()) !== n && i < 50; i++) await tabs[0].p.waitForTimeout(30);
+        assert.equal(await allowed(), n);
+      };
+      await all((t) => t.p.locator("gmb-status .pill").click());
+      await all(press);
+      await comes(0);
+      await all(press);
+      await comes(8);
+      await killWorker(h.context);
+      await all(async (t) => whole(t, await ask(t)));
+    }));
 
   /** The server took none of them for closed. */
   const kept = (tabs: Tab[]) => assert.deepEqual(tabs.map((t) => t.asking.lost), tabs.map(() => 0));

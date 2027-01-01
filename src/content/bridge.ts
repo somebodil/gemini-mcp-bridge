@@ -12,6 +12,8 @@ import {
   buildInstructions,
   buildToolsUpdate,
   formatResults,
+  GO_ON,
+  isAiError,
   looksLikeCall,
   RESULT_CHARS,
   schemaErrors,
@@ -28,8 +30,8 @@ import { Overlay } from "./overlay.ts";
 import type { NewChat } from "./new-chat.ts";
 import { Picker } from "./picker.ts";
 import { callOverPort, notRun } from "./port.ts";
-import { dbg, deepTarget, editableOf, fromOurs, inputAreaRects, pageStructure, plainEnter, short, sleep, wakeSleeps, type Finished, type Page } from "./page.ts";
-import { Programs, STUCK_TOLD, type Stopped } from "./programs.ts";
+import { dbg, deepTarget, editableOf, fromOurs, inputAreaRects, pageStructure, plainEnter, short, siteReached, sleep, wakeSleeps, type Finished, type Page } from "./page.ts";
+import { Programs, STUCK_TOLD, type ProgramSend, type Stopped } from "./programs.ts";
 import { measure, perfRunning, startPerf, stopPerf, timed } from "./perf.ts";
 import { installPageStyle, pageIsDark, Pill, removePageStyle, setTheme, type FlowView, type LearnBox, type Notice, type Row } from "./ui.ts";
 
@@ -53,6 +55,17 @@ const offKey = (chat: string) => `gmb-off:${chat}`;
 const STUCK_MS = 3 * 60_000;
 /** The same this long after the page stopped writing. */
 const STUCK_AFTER_WRITING_MS = 30_000;
+/** The same where the page does not even show the message any more. */
+const DROPPED_MS = 8_000;
+/** What was sent and is in the input box this long after was given back by the page. */
+const GIVEN_BACK_MS = 1000;
+/**
+ * A conversation that is this long since its instructions gets them again: Gemini reads only the last part of a long
+ * one (signed out, it no longer knew its tools after some 30,000 to 130,000 characters), and then says that it has none.
+ */
+const REMEMBERS_CHARS = 25_000;
+/** Not where the message would be longer than this with them: Gemini's input box, signed out, cuts at 32,000. */
+const BOX_CHARS = 30_000;
 /** "Done" and "Stopped" stay this long in the status line. */
 const FLOW_SHOWN_MS = 6000;
 const TICK_MS = 400;
@@ -61,6 +74,8 @@ const STATE_MAX_AGE_MS = 30_000;
 const FRESH_WAIT_MS = 1500;
 /** The user pressed a key or the mouse on the page this short ago: they are about to write, and no program's message goes in. */
 const USER_AT_WORK_MS = 3000;
+/** The page's editor has seen that its box was emptied after this long. */
+const EMPTIED_MS = 250;
 /** Where programs may write and no server that takes answers is known, the servers are asked again this often. */
 const SERVERS_AGAIN_MS = 30_000;
 
@@ -71,6 +86,10 @@ const STOPPED_MS = 700;
 const NOT_BEGUN_MS = 3000;
 /** ... and given up after this. */
 const STOP_TRY_MS = 15_000;
+/** A page that hangs is loaded anew this long after: the program has been told by then. */
+const RELOAD_AFTER_MS = 2000;
+/** So long the network is waited for before it. */
+const RELOAD_WAIT_MS = 60_000;
 
 /** What the user does on a page before they write. */
 const USER_EVENTS = ["keydown", "pointerdown", "paste", "drop"] as const;
@@ -88,10 +107,18 @@ export function startBridge(page: Page): () => void {
   let userJoined = false;
   /** The results put into the input box for the user to send. */
   let boxed = "";
+  /** What was sent last for a program (without spaces) and when: the page may put it into the box again. */
+  let ours: { print: string; at: number } | null = null;
+  /** The last message that went out was all the extension's (a program's, results). */
+  let lastOurs = false;
+  /** The AI was told to go on after an error of its own (GO_ON), since the user's or a program's last message. */
+  let wentOn = false;
   /** True while a send of the user is held back to add text in front of it. */
   let holding = false;
   /** A new chat is being opened for a program's message: that the address changes and the messages go is the extension's own doing. */
   let opening = false;
+  /** The page is about to be loaded anew (loadAnew): nothing goes into it any more. */
+  let leaves = false;
   /** The extension's send of the user's message did not go: the next one is left to the page as it is. */
   let passNext = false;
   /** The address changed and the conversation looked the same: looked at again until `until`. */
@@ -174,17 +201,25 @@ export function startBridge(page: Page): () => void {
       // results that wait for the user's next message belong to this conversation; the errors of calls that could not
       // be read are no loss
       !(newChat && pendingResults !== null && !stuck()) &&
-      !learner && !picker && !holding && !run && page.progress() === null && !page.writing() && notice?.kind !== "inBox" && page.inputArea().length > 0 && !userWrites(),
+      !leaves && !learner && !picker && !holding && !run && page.progress() === null && !page.writing() && notice?.kind !== "inBox" && page.inputArea().length > 0 && !userWrites(),
     running: () => run !== null,
+    leaves: () => leaves,
     waitsFor: () => {
       if (run) return flow?.stage === "asking" ? "user" : undefined;
       if (pendingResults !== null || notice?.kind === "inBox") return "user";
       // what the program's own message waits for is its answer
       if (programs.answering) return undefined;
-      return page.progress() !== null || page.writing() ? "ai" : "user";
+      if (page.progress() !== null || page.writing()) return "ai";
+      // else the page is not ready for a moment (its input box is drawn anew after a new chat)
+      return userWrites() || learner || picker ? "user" : undefined;
     },
     stuck,
     busy: () => run !== null || holding || page.progress() !== null || page.writing() || pendingResults !== null || notice?.kind === "inBox",
+    noAnswer: () => (page.kind === "gemini" && !run && !holding ? noAnswer() : null),
+    giveUp: () => {
+      page.unexpect();
+      if (givenBack()) page.clear();
+    },
     newChat: (opened, wanted) => openNewChat(opened, wanted),
     empty: () => page.empty(),
     send: (text, first, wanted) => sendForProgram(text, first, wanted),
@@ -212,6 +247,14 @@ export function startBridge(page: Page): () => void {
   /** The user has something in the input box, or did something on the page a moment ago: they may be about to write. */
   function userWrites(): boolean {
     return page.editorText() !== "" || Date.now() - userAt <= USER_AT_WORK_MS;
+  }
+
+  /**
+   * The page put into the box again what was sent for a program, as Gemini does where the
+   * network failed, also when a second try went through: it is not the user's writing.
+   */
+  function givenBack(): boolean {
+    return ours !== null && !holding && Date.now() - userAt > USER_AT_WORK_MS && Date.now() - ours.at > GIVEN_BACK_MS && !page.writing() && letters(page.editorText()) === ours.print;
   }
 
   /** The reply is known to be one on this page: gemini.google.com, or a page that was learned. */
@@ -382,7 +425,7 @@ export function startBridge(page: Page): () => void {
     }
     dbg("user send", e.type, { active: active(), tools: state?.tools.length });
     if (!active()) return;
-    userStopped = false;
+    userStopped = lastOurs = wentOn = false;
     // the results put into the box go on with what was asked before
     if (notice?.kind === "inBox") notice = null;
     else userJoined = true;
@@ -402,7 +445,7 @@ export function startBridge(page: Page): () => void {
       let given: string | undefined;
       let along: Along[] = [];
       try {
-        const front = await textInFront();
+        const front = await textInFront(page.editorText());
         given = front.given;
         along = front.along;
         if (front.parts.length) {
@@ -445,7 +488,8 @@ export function startBridge(page: Page): () => void {
     results: string | null;
   }
 
-  async function textInFront(): Promise<Front> {
+  /** What goes in front of `text`, the message that is to go out. */
+  async function textInFront(text: string): Promise<Front> {
     await freshState(FRESH_WAIT_MS);
     const front: Front = { parts: [], along: [], results: null };
     const cur = state;
@@ -455,9 +499,15 @@ export function startBridge(page: Page): () => void {
       const notes = cur.notes;
       const hash = toolsHash(cur.tools, notes);
       const had = await givenHash();
-      if (had !== hash) {
-        front.parts.push(had === null ? buildInstructions(cur.tools, notes, cur.behavior.maxResultChars) : buildToolsUpdate(cur.tools, notes));
-        front.along.push(had === null ? "instructions" : "update");
+      const all = buildInstructions(cur.tools, notes, cur.behavior.maxResultChars);
+      const forgotten = had !== null && (page.sinceInstructions?.() ?? 0) + text.length > REMEMBERS_CHARS && all.length + text.length + (pendingResults?.length ?? 0) < BOX_CHARS;
+      if (had === null || forgotten) {
+        front.parts.push(all);
+        front.along.push("instructions");
+        front.given = hash;
+      } else if (had !== hash) {
+        front.parts.push(buildToolsUpdate(cur.tools, notes));
+        front.along.push("update");
         front.given = hash;
       }
     }
@@ -527,6 +577,12 @@ export function startBridge(page: Page): () => void {
     measure("tick.theme", () => setTheme(pageIsDark()));
     const finished = measure("tick.page", () => page.tick(active() && !learner && !opening, run !== null));
     if (flow?.stage === "sent" && page.progress()?.writing) flow.wroteAt = Date.now();
+    // while its answer is awaited, noAnswer() tells of it
+    if (page.progress() === null && givenBack()) page.clear();
+    if (programs.open && !programs.answering && !leaves && !opening && !holding && page.viewLost?.() && !userWrites()) {
+      problem("Gemini's page could not load its conversation: it is loaded anew.");
+      loadAnew();
+    }
     if (programs.open && !answering.size && Date.now() - stateAt > SERVERS_AGAIN_MS) void refreshState();
     // after a reply was taken, what it leads to is known only below
     if (!finished) programs.step();
@@ -547,8 +603,16 @@ export function startBridge(page: Page): () => void {
       sessionStorage.removeItem(offKey(was));
       // a page may change the address first and draw the other conversation a moment later
       if (page.addressShared) navCheck = { from, until: Date.now() + NAV_RECHECK_MS };
+    } else if (sendingOurs() && page.addressTakenBack?.(from)) {
+      // Gemini, where a message fails for want of a network: the conversation stays on the page, and the send goes on
+      sessionStorage.removeItem(offKey(page.chatKey()));
     } else leaveConversation();
     render();
+  }
+
+  /** A program's message is on its way out, or went out and has no answer yet, and the user does nothing on the page. */
+  function sendingOurs(): boolean {
+    return programs.asking !== null && (holding || (flow?.stage === "sent" && !page.progress()?.replySeen)) && Date.now() - userAt > USER_AT_WORK_MS;
   }
 
   /** Another conversation: nothing of this one goes there. */
@@ -594,10 +658,18 @@ export function startBridge(page: Page): () => void {
       items.reduce((n, it) => n + it.calls.length, 0),
     );
     if (!items.length) {
+      const text = programs.asking !== null || (lastOurs && !wentOn) ? f.text() : null;
+      // some 6 of 100 questions that need a tool end so, and nobody may be there to write "try again"
+      if (lastOurs && !wentOn && !f.failure && state?.behavior.autoSend && text && isAiError(text) && !page.editorText()) {
+        wentOn = true;
+        problem(`The AI answered only with an error of its own ("${text}"): it was told to go on.`);
+        await sendNow(GO_ON, "", []);
+        return;
+      }
       flow = { stage: "done", at: Date.now() };
       if (programs.asking !== null) {
-        const text = f.text();
-        programs.over(text === null ? { error: "The answer is in the chat, but the extension could not tell which part of the page it is: the user can read it there, and learn the page again." } : { text });
+        if (f.failure) programs.gaveUp(f.failure, text ?? "");
+        else programs.over(text === null ? { error: "The answer is in the chat, but the extension could not tell which part of the page it is: the user can read it there, and learn the page again." } : { text });
       }
       render();
       return;
@@ -772,7 +844,7 @@ export function startBridge(page: Page): () => void {
     await sendNow(message, "");
   }
 
-  async function sendNow(message: string, draft: string): Promise<void> {
+  async function sendNow(message: string, draft: string, along: Along[] = ["results"]): Promise<void> {
     notice = null;
     setFlow({ stage: "sending", at: Date.now() });
     const text = draft ? `${message}\n\n${draft}` : message;
@@ -783,14 +855,17 @@ export function startBridge(page: Page): () => void {
       await page.replaceText(text);
       page.expect(text);
       // a stop while the text went in
-      ok = !halting && (await page.submit());
+      ok = !halting && (await page.submit(programs.asking !== null));
     } finally {
       holding = false;
     }
     if (!alive()) return;
     dbg("results sent", ok);
-    if (ok) flow = { stage: "sent", at: Date.now(), with: ["results"], wroteAt: 0 };
-    else if (halting) {
+    if (ok) {
+      if (programs.asking !== null && !draft) ours = { print: letters(text), at: Date.now() };
+      lastOurs = !draft;
+      flow = { stage: "sent", at: Date.now(), with: along, wroteAt: 0 };
+    } else if (halting) {
       // stopped before they went out: the box is the user's again
       flow = null;
       page.unexpect();
@@ -799,8 +874,19 @@ export function startBridge(page: Page): () => void {
     } else {
       flow = null;
       page.unexpect();
-      notice = { kind: "sendFailed", text: t("sendFailed") };
-      problem("The results did not go out: the page's send button or key did not take them. They are in the input box.");
+      if (!along.length) {
+        // GO_ON: what the AI said stays the answer
+        page.clear();
+        programs.over({ error: "That AI answered only with an error message of its own, and the page did not take a message that tells it to go on. The network may be down. Send your message again in a while." });
+      } else if (programs.asking !== null && !draft) {
+        // nobody may be there to send them, and what is in the box holds back every later message
+        page.clear();
+        problem("The results did not go out: the page's send button or key did not take them.");
+        programs.over({ error: "The result of a tool that AI called could not be sent to it: the page did not take it. The network may be down. The tool has run, and that AI does not know what came of it. Send your message again in a while." });
+      } else {
+        notice = { kind: "sendFailed", text: t("sendFailed") };
+        problem("The results did not go out: the page's send button or key did not take them. They are in the input box.");
+      }
     }
     render();
   }
@@ -825,26 +911,44 @@ export function startBridge(page: Page): () => void {
     }
   }
 
+  /** The page does not come out of what it is in by itself. Later, so that the program is told first. */
+  function loadAnew(): void {
+    leaves = true;
+    const until = Date.now() + RELOAD_WAIT_MS;
+    setTimeout(
+      () =>
+        void siteReached(() => alive() && Date.now() < until).then((there) => {
+          if (there) location.reload();
+          else leaves = false;
+        }),
+      RELOAD_AFTER_MS,
+    );
+  }
+
   /**
    * Sends a program's message as the user's would go, with the instructions in front where the conversation has none.
    * `first`: only into an empty conversation.
    */
-  async function sendForProgram(text: string, first: boolean, wanted: () => boolean): Promise<"sent" | "held" | "failed" | "notEmpty"> {
+  async function sendForProgram(text: string, first: boolean, wanted: () => boolean): Promise<ProgramSend> {
     holding = true;
     try {
-      const front = await textInFront();
+      const front = await textInFront(text);
       if (!active()) return "failed";
       // the user began to write while the tools were listed
       if (page.writing() || userWrites() || !wanted()) return "held";
       if (first && !page.empty()) return "notEmpty";
-      await page.replaceText([...front.parts, text].join("\n\n"));
+      const whole = [...front.parts, text].join("\n\n");
+      await page.replaceText(whole);
       const end = letters(text).slice(-40);
       const inBox = () => letters(page.editorText()).endsWith(end);
       if (!inBox()) await sleep(200);
       if (!inBox()) {
-        problem("The message of a program did not go into the input box: the page's editor did not take the text.");
+        // a page may cut what is longer than its box takes (Gemini, signed out: 32,000 characters)
+        const took = page.editorText();
+        const cut = took.length > 1000 && letters(whole).startsWith(letters(took).slice(0, -20));
+        problem(`The message of a program did not go into the input box: the page's editor ${cut ? `took ${took.length} of its ${whole.length} characters` : "did not take the text"}.`);
         page.clear();
-        return "failed";
+        return cut ? { takes: took.length, of: whole.length } : "failed";
       }
       if (!wanted()) {
         page.clear();
@@ -853,15 +957,33 @@ export function startBridge(page: Page): () => void {
       userStopped = userJoined = false;
       unread.reset();
       page.expect(page.editorText(), front.given);
-      if (!(await page.submit())) {
+      const print = letters(page.editorText());
+      let went = await page.submit(true, wanted);
+      if (!went && alive() && wanted() && !page.asksUser?.() && letters(page.editorText()) === print && Date.now() - userAt > USER_AT_WORK_MS) {
+        // now and then Gemini's button does nothing, though the text is in the box: put in anew, once
+        dbg("not taken: put in anew");
+        page.clear();
+        await sleep(EMPTIED_MS); // the page's editor follows a moment later
+        if (alive() && wanted()) {
+          await page.replaceText(whole);
+          went = await page.submit(true, wanted);
+        }
+      }
+      if (!went) {
         if (!alive()) return "failed";
+        const asks = page.asksUser?.();
+        const anew = !!asks && wanted() && !!page.askedStays?.() && Date.now() - userAt > USER_AT_WORK_MS;
         page.unexpect();
         page.clear();
-        problem("The message of a program did not go out: the page's send button or key did not take it.");
-        return "failed";
+        problem(`The message of a program did not go out: the page's send button or key did not take it.${asks ? ` The page asks the user something: "${asks}"` : ""}`);
+        if (anew) loadAnew();
+        return asks ? { asks, anew } : "failed";
       }
       lastGiven = front.given ?? lastGiven;
       if (front.results) resultsWent();
+      ours = { print, at: Date.now() };
+      lastOurs = true;
+      wentOn = false;
       flow = { stage: "sent", at: Date.now(), with: front.along, wroteAt: 0 };
       return "sent";
     } finally {
@@ -917,7 +1039,11 @@ export function startBridge(page: Page): () => void {
       const text = mine.text ?? page.replySoFar();
       if (!page.writing()) page.unexpect();
       // its reply is still taken when it ends, and then goes nowhere
-      else note = `The extension could not stop the page's writing (${pressed ? "its stop button did nothing" : "no stop button was found"}): its AI may go on there. Tell the user; nothing it calls is run.`;
+      else if (page.kind === "gemini" && !userWrites()) {
+        note = "The page went on writing after its stop button was pressed, so it was loaded anew. Signed out, its conversation is gone with that.";
+        problem("Gemini's page did not stop writing: it is loaded anew.");
+        loadAnew();
+      } else note = `The extension could not stop the page's writing (${pressed ? "its stop button did nothing" : "no stop button was found"}): its AI may go on there. Tell the user; nothing it calls is run.`;
       return { text, whole: whole && text !== null && !looksLikeCall(text), ...(note ? { note } : {}) };
     } finally {
       halting = null;
@@ -934,6 +1060,22 @@ export function startBridge(page: Page): () => void {
     const line = exchangeView();
     if (!line || !theirs) return line ?? theirs;
     return { ...line, notes: [...(line.notes ?? []), theirs.text], actions: [...(line.actions ?? []), ...(theirs.actions ?? [])] };
+  }
+
+  /**
+   * The page took the message and does not write, and no reply to it is there for longer than one takes to begin;
+   * "dropped": nor is the message; "back": it is in the input box again; "hangs": the page goes on writing, and nothing comes.
+   */
+  function noAnswer(): "none" | "dropped" | "back" | "hangs" | "lost" | null {
+    const p = page.progress();
+    if (flow?.stage === "sent" && !halting && page.viewLost?.()) return "lost";
+    if (flow?.stage === "sent" && !halting && page.hangs?.()) return "hangs";
+    if (flow?.stage !== "sent" || !p || p.writing || p.replySeen) return null;
+    if (p.dropped && givenBack()) return "back";
+    const now = Date.now();
+    const quiet = flow.wroteAt > 0 ? now - flow.wroteAt : 0;
+    if (p.dropped && quiet > DROPPED_MS) return "dropped";
+    return now - flow.at > STUCK_MS || quiet > STUCK_AFTER_WRITING_MS ? "none" : null;
   }
 
   function exchangeView(): FlowView | null {
@@ -954,11 +1096,10 @@ export function startBridge(page: Page): () => void {
         if (p.writing) return { text: t("flowWriting"), tone: "busy", notes };
         if (p.replySeen && p.calls) return { text: t("flowReplyCalls", { n: p.calls }), tone: "busy", notes };
         if (p.replySeen) return { text: t("flowReplyEnd"), tone: "busy", notes };
-        const stuck = now - f.at > STUCK_MS || (f.wroteAt > 0 && now - f.wroteAt > STUCK_AFTER_WRITING_MS);
-        if (!stuck) return { text: t("flowWaiting"), tone: "busy", notes };
+        if (!noAnswer()) return { text: t("flowWaiting"), tone: "busy", notes };
         if (stuckSaid !== f) {
           stuckSaid = f;
-          const what = f.wroteAt > 0 ? `${STUCK_AFTER_WRITING_MS / 1000} s after the page stopped writing` : `${STUCK_MS / 1000} s after sending`;
+          const what = f.wroteAt > 0 ? `${Math.round((now - f.wroteAt) / 1000)} s after the page stopped writing` : `${STUCK_MS / 1000} s after sending`;
           problem(`No finished reply seen ${what} (found by: ${p.how}). The status menu has "Copy page structure" for a report.`);
         }
         const actions: FlowView["actions"] = [];

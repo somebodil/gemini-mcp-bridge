@@ -3,13 +3,13 @@
 // generic.ts).
 
 import { contains, resolve, type Layout } from "./layout.ts";
-import { deepElements, isButtonish, NEW_CHAT, NEW_CHAT_ID, nameOf, parentOf, shadowOf, sleep, usable } from "./page.ts";
+import { deepElements, isButtonish, NEW_CHAT, NEW_CHAT_ID, nameOf, parentOf, shadowOf, siteThere, sleep, usable } from "./page.ts";
 
 /**
  * How it ended. "noButton": the page has no button known as New chat; "hidden": it has one, not shown now or not to be
- * pressed; "failed": no empty chat came; "held": the user began to write, and nothing was pressed any more.
+ * pressed; "failed": no empty chat came; "offline": nor could the page's site be reached; "held": the user began to write, and nothing was pressed any more.
  */
-export type NewChat = "open" | "held" | "noButton" | "hidden" | "failed";
+export type NewChat = "open" | "held" | "noButton" | "hidden" | "failed" | "offline";
 
 /** The page has to show an empty chat this long without a break: another conversation may be drawn a moment later. */
 const STEADY_MS = 600;
@@ -17,13 +17,20 @@ const STEADY_MS = 600;
 const OPEN_MS = 15_000;
 /** ... and where the page is being loaded anew, for the page that comes in its place. */
 const RELOAD_MS = 30_000;
+/** A page may need its site for a new chat (Gemini does): where that cannot be reached, it is waited for so long beside. */
+const AWAY_MS = 60_000;
+/** An empty chat that is not there by now: whether the site can be reached is looked at this often. */
+const SITE_MS = 3000;
 const LOOK_MS = 100;
+/** The button was pressed, and nobody wants the new chat any more: the page may still go to it for so long, in the way of the next message. */
+const SETTLE_MS = 2500;
 
 /**
- * Waits until the page shows an empty chat; `look` is asked again and again, till `may` says no. A page that is about to be loaded anew is
+ * Waits until the page shows an empty chat; `look` is asked again and again, and told whether the chat is still wanted
+ * (`may`); where it is not, only for as long as the page may still go there. A page that is about to be loaded anew is
  * not taken as one, however empty: the page that comes goes on (ProgramMessage.opened).
  */
-export async function untilEmpty(look: () => boolean, may: () => boolean): Promise<boolean> {
+export async function untilEmpty(look: (wanted: boolean) => boolean, may: () => boolean): Promise<"open" | "failed" | "offline"> {
   let leaving = false;
   const onLeave = () => {
     leaving = true;
@@ -32,14 +39,31 @@ export async function untilEmpty(look: () => boolean, may: () => boolean): Promi
   try {
     const start = Date.now();
     let since = 0;
-    while (Date.now() - start < (leaving ? RELOAD_MS : OPEN_MS)) {
-      if (!leaving && !may()) return false;
-      if (leaving || !look()) since = 0;
+    let unwantedAt = 0;
+    let askedAt = start;
+    let asking = false;
+    let away = false;
+    let from = start;
+    while (Date.now() - from < (leaving ? RELOAD_MS : OPEN_MS)) {
+      if (!asking && !leaving && Date.now() - askedAt > SITE_MS) {
+        asking = true;
+        void siteThere().then((there) => {
+          asking = false;
+          askedAt = Date.now();
+          away = !there;
+          if (away) from = Math.min(askedAt, start + AWAY_MS);
+        });
+      }
+      const wanted = may();
+      if (wanted) unwantedAt = 0;
+      else unwantedAt ||= Date.now();
+      if (!leaving && !wanted && Date.now() - unwantedAt > SETTLE_MS) return "failed";
+      if (leaving || !look(wanted)) since = 0;
       else if (!since) since = Date.now();
-      else if (Date.now() - since >= STEADY_MS) return true;
+      else if (Date.now() - since >= STEADY_MS) return "open";
       await sleep(LOOK_MS);
     }
-    return false;
+    return away ? "offline" : "failed";
   } finally {
     window.removeEventListener("beforeunload", onLeave);
   }

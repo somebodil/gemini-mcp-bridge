@@ -6,9 +6,26 @@ import { codeText, isButtonish, isOurs, NO_TEXT, shadowOf } from "./page.ts";
 
 const BLOCKS = new Set(["address", "article", "aside", "blockquote", "dd", "details", "div", "dl", "dt", "figure", "footer", "header", "hr", "li", "main", "ol", "p", "pre", "section", "summary", "table", "ul"]);
 
+/** What holds a line of text. */
+const LINES = "blockquote, dd, dt, h1, h2, h3, h4, h5, h6, li, p, td, th";
+const HOLDERS = [LINES, ...BLOCKS].join();
+
+/**
+ * A button that is a word of a sentence: a term the page explains when it is pressed (Gemini's expansion-link). The
+ * other buttons stand by themselves, or beside a block; the number of a source is no word.
+ */
+function isWord(button: Element): boolean {
+  const own = button.textContent ?? "";
+  if (button.closest("sup") || !/\p{L}/u.test(own)) return false;
+  const line = button.parentElement?.closest(HOLDERS);
+  return !!line?.matches(LINES) && line.textContent.trim() !== own.trim();
+}
+
 /** Not shown to the reader, or not part of the text: the page's code, buttons, what is kept for screen readers. */
 function skipped(el: Element): boolean {
-  if (isOurs(el) || NO_TEXT.has(el.localName) || el.localName === "svg" || isButtonish(el) || el.getAttribute("aria-hidden") === "true") return true;
+  // Gemini's own mark for it, on what it draws beside the text: the numbers of a list, a table's buttons
+  if (el.hasAttribute("data-hide-from-message-actions")) return true;
+  if (isOurs(el) || NO_TEXT.has(el.localName) || el.localName === "svg" || (isButtonish(el) && !isWord(el)) || el.getAttribute("aria-hidden") === "true") return true;
   const s = getComputedStyle(el);
   if (s.display === "none" || s.visibility === "hidden") return true;
   // the usual way to keep a text for screen readers only: a box of a pixel that cuts off the rest
@@ -42,6 +59,14 @@ function table(el: Element): string {
   return [head, `|${" --- |".repeat(rows[0].children.length)}`, ...rest].join("\n");
 }
 
+/** Gemini's code blocks: a line with the language's name and buttons, and the code. */
+const CODE_BLOCK = "code-block, [data-testid='code-block'], [data-testid='json-yaml-tree-view']";
+
+/** JSON that the page shows as a tree (gemini.ts, showCode): its lines, as they stand there. */
+function treeText(el: Element): string {
+  return [...el.querySelectorAll("[role='row']")].map((r) => " ".repeat(2 * (Number(r.getAttribute("aria-level")) - 1 || 0)) + inside(r.querySelector("[role='gridcell']") ?? r).trim()).join("\n");
+}
+
 /** One element as text: blocks stand between blank lines, which inside() makes one. */
 function element(el: Element): string {
   if (skipped(el)) return "";
@@ -51,6 +76,11 @@ function element(el: Element): string {
   const name = el.localName;
   if (name === "br") return "\n";
   if (name === "hr") return "\n\n---\n\n";
+  if (el.matches(CODE_BLOCK)) {
+    const code = el.querySelectorAll("pre");
+    const heading = [...el.querySelectorAll("span")].find((x) => !x.closest("pre, button"))?.textContent.trim().toLowerCase() ?? "";
+    if (code.length === 1) return `\n\n${fenced(codeText(code[0]) || treeText(el), languageOf(code[0]) || (/^[\w+#.-]+$/.test(heading) && heading !== "plaintext" ? heading : ""))}\n\n`;
+  }
   if (name === "pre") return `\n\n${fenced(codeText(el), languageOf(el))}\n\n`;
   if (name === "code") {
     const code = codeText(el);

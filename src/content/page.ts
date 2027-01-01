@@ -23,6 +23,8 @@ export interface Finished {
   present(): boolean;
   /** Hash of the instructions the message carried: they reached the conversation. */
   given?: string;
+  /** The page says that its AI gave the reply up: what it says. What was written before that is in text(). */
+  failure?: string;
 }
 
 /** What the page shows of the answer to the message that went out, for the status line. */
@@ -35,6 +37,8 @@ export interface Progress {
   calls: number;
   /** How the answer is found: the page is known (gemini.google.com), learned, or guessed. */
   how: "known" | "learned" | "guessed";
+  /** The page does not show the message that is awaited; where that can be told. */
+  dropped?: boolean;
 }
 
 export interface Page {
@@ -53,9 +57,18 @@ export interface Page {
   /** The page shows that it writes a reply. */
   writing(): boolean;
   /** Sends what is in the input box; true when it went (the box emptied or the page started writing). */
-  submit(): Promise<boolean>;
+  /** `alone`: nobody is there to answer what the page may ask first (Gemini, signed out: to sign in); the extension answers no. `wanted`: as long as it says so. */
+  submit(alone?: boolean, wanted?: () => boolean): Promise<boolean>;
+  /** What the page asks the user now in a dialog, which holds it up; null where there is none. */
+  asksUser?(): string | null;
+  /** That is a question the extension answers for programs, and it did not go away. */
+  askedStays?(): boolean;
+  /** The page shows that it could not load the conversation, in place of it, and does so till it is loaded anew. */
+  viewLost?(): boolean;
   /** The page is stopped (the user pressed its stop button, or a program asked for it): a message not out yet stays in the box. */
   noteStop(): void;
+  /** The page writes, and shows nothing new for so long that no more comes of it. Not where it cannot be told. */
+  hangs?(): boolean;
   /** Presses the page's stop button; false where none is known, or it cannot be pressed now. */
   pressStop(): boolean;
   /** The text of the awaited reply as it is on the page now, finished or not; null where there is none, or it cannot be told. */
@@ -74,8 +87,12 @@ export interface Page {
   sameConversation(from: string): boolean;
   /** Under which the instructions given to this conversation are remembered; null while it has none. */
   givenKey(): string | null;
+  /** The address went from a conversation's back to that of a new chat: where a message did not go out, that is the page's own doing. */
+  addressTakenBack?(from: string): boolean;
   /** The instructions are in one of the messages on the page. */
   instructionsOnPage(): boolean;
+  /** How many characters the conversation has on the page from its last instructions on, or from the start. Not where pages differ too much to tell. */
+  sinceInstructions?(): number;
 
   /** A message is going out (`text` as sent): its answer is the next reply to handle. */
   expect(text: string, given?: string): void;
@@ -381,6 +398,23 @@ export const sleep = (ms: number) =>
     sleeping.add(s);
   });
 
+/** The page's site can be reached now. */
+export async function siteThere(): Promise<boolean> {
+  return navigator.onLine && (await fetch(location.origin + location.pathname, { method: "HEAD", cache: "no-store", redirect: "manual", signal: AbortSignal.timeout(5000) }).then(() => true, () => false));
+}
+
+/**
+ * Waits till the page's site can be reached, for as long as `wanted`: without a network, a page that is opened or loaded
+ * anew is Chrome's error page, no extension is in it, and nobody may be there to load it again.
+ */
+export async function siteReached(wanted: () => boolean): Promise<boolean> {
+  while (wanted()) {
+    if (await siteThere()) return wanted();
+    await sleep(1000);
+  }
+  return false;
+}
+
 /** Ends the sleeps that are over: Chrome runs the timers of a tab long out of sight once a minute only (programs.ts). */
 export function wakeSleeps(): void {
   const now = Date.now();
@@ -432,7 +466,12 @@ export function typeText(ed: HTMLElement, text: string): boolean {
     if (!ed.dispatchEvent(before)) return true;
   }
   if (document.execCommand("insertText", false, text)) return true;
-  // the editor turned the command down: hand it the text as a paste
+  // the editor turned the command down
+  return pasteText(ed, text);
+}
+
+/** Hands an editor that keeps its own text `text` as a paste, where the selection is; true when it took it. */
+export function pasteText(ed: HTMLElement, text: string): boolean {
   const data = new DataTransfer();
   data.setData("text/plain", text);
   return !ed.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true, composed: true }));

@@ -842,7 +842,7 @@ export class GenericPage implements Page {
     }
     const open = await untilEmpty(() => this.empty(), may);
     sessionStorage.removeItem(LEFT_KEY);
-    return open ? "open" : may() ? "failed" : "held";
+    return open === "open" || may() ? open : "held";
   }
 
   unexpect(): void {

@@ -169,6 +169,9 @@ export type Request =
   | { type: "perfClear" };
 
 /** The performance log in chrome.storage.session: its last lines, and whether the server took them. */
+/** The event on which a page's held animation frames run (src/background/idle.ts), sent by the page script. */
+export const FRAMES_EVENT = "gmb-frames";
+
 export const PERF_LINES_KEY = "perfLines";
 export const PERF_SERVER_KEY = "perfServer";
 export type PerfServer = { ok: true; file: string } | { ok: false; why: "none" | "old" | "error"; error?: string };

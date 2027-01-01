@@ -27,6 +27,8 @@ export class Asking {
   private next: Waited["message"] | null = null;
   /** The message handed over last. */
   private given: Waited["message"] | null = null;
+  /** The page said that it has it. */
+  private taken = false;
   private readonly answers = new Map<string, (r: Reply) => void>();
   private count = 0;
   private stopped = "";
@@ -59,6 +61,7 @@ export class Asking {
   private hand(): void {
     if (!this.open || !this.next || this.last?.working_on) return;
     this.given = this.next;
+    this.taken = false;
     this.next = null;
     this.open({ message: this.given });
   }
@@ -68,6 +71,9 @@ export class Asking {
     clearTimeout(this.back);
     // the page was loaded anew while it opened a new chat: the new page gets the message again, once
     if (this.last?.state === "opening" && this.last.working_on === this.given?.id && !t.working_on && this.given && this.answers.has(this.given.id) && !this.given.opened) this.next = { ...this.given, opened: true };
+    if (t.working_on && t.working_on === this.given?.id) this.taken = true;
+    // the answer to its last wait was lost on the way (its worker ended): it gets the message again
+    else if (!t.working_on && !t.leaving && !this.taken && !this.next && this.given && this.answers.has(this.given.id)) this.next = this.given;
     this.last = t;
     const told = t.leaving ? "left" : `${t.state}${t.working_on ? ` ${t.working_on}` : ""}${t.waits_for ? ` for ${t.waits_for}` : ""}${t.stopping ? " stopping" : ""}`;
     if (this.states.at(-1) !== told) this.states.push(told);

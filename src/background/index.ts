@@ -3,12 +3,13 @@
 
 import { ANSWER_PORT, answerUrl, type AnswerRequest } from "../shared/answer.ts";
 import type { BridgeState, CallReply, PerfServer, PortRequest, Request, ServerConfig, ServerState, Settings, TabRequest, ToolId } from "../shared/config.ts";
-import { loadSettings, PERF_LINES_KEY, PERF_SERVER_KEY, updateSettings } from "../shared/config.ts";
+import { FRAMES_EVENT, loadSettings, PERF_LINES_KEY, PERF_SERVER_KEY, updateSettings } from "../shared/config.ts";
 import { TEST_BUILD } from "../shared/dom.ts";
 import type { ToolInfo } from "../shared/protocol.ts";
 import { failed, problem, problemOnce } from "../shared/report.ts";
 import { alwaysAllow, exposeTools, noSuchTool, policyOf, sameTool } from "../shared/tools.ts";
 import { Answerer, type AnswerServer } from "./answer.ts";
+import { framesOnEvent, idleWhileHidden } from "./idle.ts";
 import { McpClient, McpError, resultToText, type CallToolResult } from "./mcp-client.ts";
 import { Turns } from "./turns.ts";
 
@@ -336,6 +337,17 @@ async function postPerf(c: Conn, lines: string[]): Promise<PerfServer> {
   }
 }
 
+/**
+ * One after the other: what is kept for all tabs in one entry of the storage is read, changed and written again, and two
+ * tabs at the same moment would each write over what the other did.
+ */
+let tabsQueue: Promise<unknown> = Promise.resolve();
+function inTurn<T>(change: () => Promise<T>): Promise<T> {
+  const done = tabsQueue.then(change);
+  tabsQueue = done.catch(() => undefined);
+  return done;
+}
+
 // ---------------------------------------------------------------------------------------------------------
 // Tabs where programs on the computer may write (shared/answer.ts): only where the user said so on the page, until
 // they take it back, the bridge goes off in the tab, or the tab is closed. Kept here and not on the page, where a
@@ -349,22 +361,34 @@ async function programTabs(): Promise<number[]> {
   return ((await chrome.storage.session.get(PROGRAM_TABS_KEY))[PROGRAM_TABS_KEY] as number[] | undefined) ?? [];
 }
 
+const keepIdle = (tabId: number) =>
+  Promise.all([
+    chrome.scripting.executeScript({ target: { tabId }, world: "MAIN", func: idleWhileHidden }),
+    chrome.scripting.executeScript({ target: { tabId }, world: "MAIN", func: framesOnEvent, args: [FRAMES_EVENT] }),
+  ]).catch(failed("The page may not send or end the messages of programs while nobody looks at it."));
+
 async function letPrograms(tabId: number, on: boolean): Promise<void> {
-  const tabs = await programTabs();
-  if (tabs.includes(tabId) === on) return;
-  await chrome.storage.session.set({ [PROGRAM_TABS_KEY]: on ? [...tabs, tabId] : tabs.filter((t) => t !== tabId) });
+  const changed = await inTurn(async () => {
+    const tabs = await programTabs();
+    if (tabs.includes(tabId) === on) return false;
+    await chrome.storage.session.set({ [PROGRAM_TABS_KEY]: on ? [...tabs, tabId] : tabs.filter((t) => t !== tabId) });
+    return true;
+  });
+  if (!changed) return;
+  if (on) await keepIdle(tabId);
   // a tab Chrome throws out of memory comes back as another tab, where the bridge is off; a closed one has nothing to set
   await chrome.tabs.update(tabId, { autoDiscardable: !on }).catch(() => undefined);
 }
 
-async function chatId(tabId: number): Promise<string> {
-  let browser = (await chrome.storage.session.get(BROWSER_KEY))[BROWSER_KEY] as string | undefined;
-  if (!browser) {
-    browser = crypto.randomUUID().slice(0, 4);
-    await chrome.storage.session.set({ [BROWSER_KEY]: browser });
-  }
-  return `${browser}-${tabId}`;
-}
+const chatId = (tabId: number): Promise<string> =>
+  inTurn(async () => {
+    let browser = (await chrome.storage.session.get(BROWSER_KEY))[BROWSER_KEY] as string | undefined;
+    if (!browser) {
+      browser = crypto.randomUUID().slice(0, 4);
+      await chrome.storage.session.set({ [BROWSER_KEY]: browser });
+    }
+    return `${browser}-${tabId}`;
+  });
 
 const NOTHING_CAME: CallToolResult = { content: [{ type: "text", text: "{}" }] };
 
@@ -445,14 +469,16 @@ async function activeTabs(): Promise<Record<string, string>> {
   return ((await chrome.storage.session.get(ACTIVE_KEY))[ACTIVE_KEY] as Record<string, string> | undefined) ?? {};
 }
 
+const keepActive = (tabId: number, origin: string | null): Promise<void> =>
+  inTurn(async () => {
+    const { [tabId]: before, ...others } = await activeTabs();
+    if (origin ? before === origin : before === undefined) return;
+    await chrome.storage.session.set({ [ACTIVE_KEY]: origin ? { ...others, [tabId]: origin } : others });
+  });
+
 async function mark(tabId: number, origin: string | null): Promise<void> {
-  const tabs = await activeTabs();
-  if (origin) tabs[tabId] = origin;
-  else {
-    delete tabs[tabId];
-    await letPrograms(tabId, false);
-  }
-  await chrome.storage.session.set({ [ACTIVE_KEY]: tabs });
+  if (!origin) await letPrograms(tabId, false);
+  await keepActive(tabId, origin);
   await chrome.action.setBadgeText({ tabId, text: origin ? "ON" : "" }).catch(() => undefined);
   if (origin) await chrome.action.setBadgeBackgroundColor({ tabId, color: "#188038" }).catch(() => undefined);
 }
@@ -472,6 +498,7 @@ async function inject(tabId: number, origin?: string): Promise<string | null> {
   const [r] = await chrome.scripting.executeScript({ target: { tabId }, func: () => location.origin });
   const site = String(r?.result ?? "");
   if (origin !== undefined && site !== origin) return null;
+  if ((await programTabs()).includes(tabId)) await keepIdle(tabId);
   await chrome.scripting.executeScript({ target: { tabId }, files: ["content.js"] });
   return site;
 }
@@ -498,8 +525,68 @@ chrome.action.onClicked.addListener((tab) => {
   if (tab.id !== undefined) void toggleTab(tab.id).catch(failed(`Could not turn the bridge on or off in the tab ${tab.url ?? tab.id}.`));
 });
 
+/** What the tab shows: Chrome's page for a site that cannot be reached, or a page, and whether it is still loading. */
+async function pageOf(tabId: number): Promise<"error" | { origin: string; loading: boolean } | null> {
+  try {
+    const [r] = await chrome.scripting.executeScript({ target: { tabId }, injectImmediately: true, func: () => [location.origin, document.readyState] });
+    return { origin: String(r?.result?.[0]), loading: r?.result?.[1] === "loading" };
+  } catch (e) {
+    return /error page/i.test(String(e)) ? "error" : null;
+  }
+}
+
+const LOOK_MS = 5000;
+/** A page still loading after this long is one whose connection broke off: it stays so for good. */
+const LOADS_MS = 45_000;
+/** For so long a page is waited for ... */
+const COMES_MS = 15 * 60_000;
+/** ... and one that loads only half, with so many reloads. */
+const RELOADS = 5;
+const awaited = new Set<number>();
+
+/**
+ * A tab open to programs is loaded: where the network breaks off meanwhile, it shows an error page, or half of the
+ * page, and stays so, and nobody may be there to load it again. It is, again and again until it comes: that is the only
+ * way to learn whether the site is there, since Gemini has its answers kept from other sites and extensions
+ * (Cross-Origin-Resource-Policy). Chrome does so too, after longer and longer times (half a minute, a minute, 5 minutes).
+ */
+async function comesBack(tabId: number): Promise<void> {
+  if (awaited.has(tabId)) return;
+  awaited.add(tabId);
+  try {
+    const until = Date.now() + COMES_MS;
+    let since = Date.now();
+    let reloads = 0;
+    let halves = 0;
+    // each look at the tab keeps the worker alive too
+    while (Date.now() < until && (await programTabs()).includes(tabId)) {
+      await new Promise((r) => setTimeout(r, LOOK_MS));
+      const origin = (await activeTabs())[tabId];
+      const tab = await chrome.tabs.get(tabId).catch(() => null);
+      if (!origin || !tab || (tab.status === "complete" && (await running(tabId)))) return;
+      const page = await pageOf(tabId);
+      if (page === null || (page !== "error" && page.origin !== origin)) return;
+      // an error page that is being loaded again is one till the site answers
+      if ((page !== "error" || tab.status === "loading") && Date.now() - since < LOADS_MS) continue;
+      if (page !== "error" && !page.loading) return;
+      if (!navigator.onLine) continue;
+      if (page !== "error" && ++halves > RELOADS) return;
+      if (!reloads++) problem(`The page of a tab open to programs did not come (${origin}): it is loaded again until it does.`);
+      since = Date.now();
+      await chrome.tabs.reload(tabId);
+    }
+  } catch (e) {
+    problem("Could not see to it that the page of a tab open to programs comes back.", e);
+  } finally {
+    awaited.delete(tabId);
+  }
+}
+// the worker may have been ended while it waited for one
+void programTabs().then((tabs) => tabs.forEach((t) => void comesBack(t)));
+
 // a page that loaded anew has lost the script: on the same site it goes in again
 chrome.tabs.onUpdated.addListener((tabId, info) => {
+  if (info.status === "loading") void comesBack(tabId);
   if (info.status !== "complete") return;
   void (async () => {
     const origin = (await activeTabs())[tabId];
@@ -512,6 +599,8 @@ chrome.tabs.onUpdated.addListener((tabId, info) => {
     try {
       await mark(tabId, await inject(tabId, origin));
     } catch (e) {
+      // not there yet: the script goes in when the page is loaded again, by the user, by Chrome or by comesBack()
+      if (awaited.has(tabId) || (await pageOf(tabId)) === "error") return;
       problem(`Could not start the bridge again after the tab loaded anew (${origin}): it is off there now.`, e);
       await mark(tabId, null);
     }
@@ -519,11 +608,7 @@ chrome.tabs.onUpdated.addListener((tabId, info) => {
 });
 chrome.tabs.onRemoved.addListener((tabId) => {
   void letPrograms(tabId, false).catch(failed("Could not forget that programs may write in a closed tab."));
-  void activeTabs().then((tabs) => {
-    if (!(tabId in tabs)) return;
-    delete tabs[tabId];
-    return chrome.storage.session.set({ [ACTIVE_KEY]: tabs });
-  }).catch(failed("Could not forget a closed tab."));
+  void keepActive(tabId, null).catch(failed("Could not forget a closed tab."));
 });
 
 chrome.runtime.onMessage.addListener((msg: Request, sender, sendResponse) => {
