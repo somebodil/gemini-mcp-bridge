@@ -56,8 +56,11 @@ export interface Page {
   clear(): void;
   /** The page shows that it writes a reply. */
   writing(): boolean;
-  /** Sends what is in the input box; true when it went (the box emptied or the page started writing). */
-  /** `alone`: nobody is there to answer what the page may ask first (Gemini, signed out: to sign in); the extension answers no. `wanted`: as long as it says so. */
+  /**
+   * Sends what is in the input box; true when it went (the box emptied or the page started writing). `wanted`: only as
+   * long as it says so. `alone`: nobody is there to answer what the page may ask first (Gemini, signed out: to sign in);
+   * the extension answers no.
+   */
   submit(alone?: boolean, wanted?: () => boolean): Promise<boolean>;
   /** What the page asks the user now in a dialog, which holds it up; null where there is none. */
   asksUser?(): string | null;
