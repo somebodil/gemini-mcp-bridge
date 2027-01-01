@@ -52,12 +52,18 @@ for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.once(sign
  */
 async function plainChromium(profile: string, args: string[]): Promise<{ context: BrowserContext; end(): Promise<void> }> {
   const own = ["--headless=new", `--user-data-dir=${profile}`, "--remote-debugging-port=0", "--no-first-run", "--no-default-browser-check", "--use-mock-keychain", "--password-store=basic", "--window-size=1280,900", "--disable-component-extensions-with-background-pages", "--disable-extensions-http-throttling", "--disable-component-update"];
+  // as Playwright starts its own: Ubuntu, GitHub's too, lets no program but the installed Chrome have a sandbox
+  if (process.platform === "linux") own.push("--no-sandbox");
   const p = spawn(chromium.executablePath(), [...own, ...args, "about:blank"], { stdio: "ignore" });
   const gone = new Promise((r) => p.once("exit", r));
   process.once("exit", () => p.kill("SIGKILL"));
   const at = join(profile, "DevToolsActivePort");
   for (let i = 0; !existsSync(at) || !readFileSync(at, "utf8").includes("\n"); i++) {
-    if (i > 150) throw new Error("Chromium did not start within 15 s");
+    const ended = p.exitCode ?? p.signalCode;
+    if (i > 150 || ended !== null) {
+      p.kill("SIGKILL");
+      throw new Error(ended === null ? "Chromium did not start within 15 s" : `Chromium ended at its start: ${ended}`);
+    }
     await new Promise((r) => setTimeout(r, 100));
   }
   const browser = await chromium.connectOverCDP(`http://127.0.0.1:${readFileSync(at, "utf8").split("\n")[0]}`, { noDefaults: true });
@@ -82,7 +88,14 @@ export async function startHarness(opts: { headless?: boolean; locale?: string; 
     for (const folder of [profile, dir]) rmSync(folder, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   };
   const args = [`--disable-extensions-except=${EXTENSION}`, `--load-extension=${EXTENSION}`, `--lang=${opts.locale ?? "en-US"}`, ...(opts.args ?? [])];
-  const plain = opts.plain ? await plainChromium(profile, args) : null;
+  const plain = !opts.plain
+    ? null
+    : await plainChromium(profile, args).catch((e: unknown) => {
+        // left open, the server would keep the run of the tests from ending
+        server.close();
+        removeFolders();
+        throw e;
+      });
   const context = plain?.context ?? (await chromium.launchPersistentContext(profile, {
     channel: "chromium",
     headless: opts.headless ?? process.env.HEADED !== "1",
